@@ -11,6 +11,7 @@ import type {
 } from "../domain/types";
 
 const TOKEN_STORAGE_KEY = "dataocean-session-token";
+let analyticsStatusRequest: Promise<AnalyticsStatusResponse> | undefined;
 
 export type AuthResponse = {
   user: AuthUser;
@@ -24,10 +25,12 @@ export function getStoredToken() {
 }
 
 export function setStoredToken(token: string) {
+  analyticsStatusRequest = undefined;
   window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
 }
 
 export function clearStoredToken() {
+  analyticsStatusRequest = undefined;
   window.localStorage.removeItem(TOKEN_STORAGE_KEY);
 }
 
@@ -138,8 +141,16 @@ export const apiClient = {
     }>("/api/currency");
   },
 
-  async getAnalyticsStatus() {
-    return request<AnalyticsStatusResponse>("/api/analytics/status");
+  getAnalyticsStatus() {
+    // Sources and the acquisition report can mount in quick succession.
+    // Share only the outstanding read, never the completed response.
+    if (!analyticsStatusRequest) {
+      const work = request<AnalyticsStatusResponse>("/api/analytics/status").finally(() => {
+        if (analyticsStatusRequest === work) analyticsStatusRequest = undefined;
+      });
+      analyticsStatusRequest = work;
+    }
+    return analyticsStatusRequest;
   },
 
   async getAcquisitionSummary(input: { projectId?: string; from?: string; to?: string; limit?: number } = {}) {

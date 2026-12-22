@@ -1,9 +1,46 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defaultAppState } from "../server/defaultState.js";
+import { apiClient, clearStoredToken, setStoredToken } from "../src/api/client.ts";
 import { describeIssue } from "../src/lib/coverage.ts";
 import { convertMetricValue, dateLabel, exportRecords, formatMetricValue, rawCurrency } from "../src/lib/format.ts";
 import { boards, makeSeries, panelFor, rangesFor, rendererFor, splitRevenue } from "../src/lib/panels.ts";
+
+test("project status shares a pending read, retries failures and resets between sign-ins", async (t) => {
+  const storage = new Map();
+  const localStorage = {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: (key) => storage.delete(key),
+  };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage } });
+  t.after(() => {
+    clearStoredToken();
+    delete globalThis.window;
+  });
+  let calls = 0;
+  const pending = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "/api/analytics/status");
+    calls++;
+    if (calls === 1) return Response.json({ error: { message: "Unavailable" } }, { status: 503 });
+    if (calls === 2) return pending.promise;
+    return Response.json({ projects: [], defaultProjectId: "new" });
+  });
+  setStoredToken("first");
+  const first = apiClient.getAnalyticsStatus();
+  assert.equal(apiClient.getAnalyticsStatus(), first);
+  await assert.rejects(first, { status: 503 });
+  const retry = apiClient.getAnalyticsStatus();
+  assert.equal(apiClient.getAnalyticsStatus(), retry);
+  clearStoredToken();
+  setStoredToken("second");
+  assert.equal((await apiClient.getAnalyticsStatus()).defaultProjectId, "new");
+  pending.resolve(Response.json({ projects: [], defaultProjectId: "old" }));
+  assert.equal((await retry).defaultProjectId, "old");
+  assert.equal((await apiClient.getAnalyticsStatus()).defaultProjectId, "new");
+  assert.equal(calls, 4);
+});
 
 test("metric previews follow the source, renderer and cadence of shipped panels", () => {
   const state = { ...defaultAppState, dashboard: defaultAppState.dashboards[0] };

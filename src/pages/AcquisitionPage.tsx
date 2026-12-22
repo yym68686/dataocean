@@ -16,68 +16,92 @@ export default function AcquisitionPage() {
   const { route } = useWorkspace();
   const status = useResource(apiClient.getAnalyticsStatus);
   const projects = status.value?.projects ?? [];
-  const project = projects.find((p) => p.id === (route.parts[0] || status.value?.defaultProjectId)) ?? projects[0];
-  const [details, setDetails] = useState(false);
+  const requestedId = route.parts[0];
   const [days, pickDays] = useState(30);
-  const [revision, setRevision] = useState(0);
+  const [details, setDetails] = useState(false);
+  // The summary endpoint resolves its own default project. Do not block
+  // its chart on the separate lifetime event count and key metadata.
+  const query = useResource(
+    () => {
+      const to = new Date();
+      const from = new Date(to.getTime() - days * 86400000);
+      return apiClient.getAcquisitionSummary({
+        projectId: requestedId,
+        from: from.toISOString(),
+        to: to.toISOString(),
+        limit: 30,
+      });
+    },
+    JSON.stringify([requestedId, days]),
+  );
+  const projectId = query.value?.project.id ?? requestedId ?? status.value?.defaultProjectId;
+  const project = projects.find((p) => p.id === projectId);
+  const refreshing = query.loading || status.loading;
   return (
     <>
       <Heading
         title={l("获客分析", "Acquisition")}
         detail={
-          project && (
+          project ? (
             <>
               <button className="inline link" onClick={() => setDetails(true)}>
                 {project.name} <Info />
               </button>
               · {project.eventCount} {l("条历史事件", "lifetime events")}
             </>
+          ) : status.error ? (
+            <button className="link" onClick={status.reload}>
+              {l("项目信息暂不可用，重试", "Project details unavailable. Retry")}
+            </button>
+          ) : (
+            query.value?.project.name
           )
         }
         actions={
-          project && (
-            <>
-              {projects.length > 1 && (
-                <Select
-                  value={project.id}
-                  label={l("项目", "Project")}
-                  change={(id) => {
-                    location.hash = href("acquisition", id);
-                  }}
-                  items={projects.map((p) => ({ value: p.id, label: p.name }))}
-                />
-              )}
-              <div className="switch">
-                {[7, 30, 90].map((n) => (
-                  <button key={n} aria-pressed={days === n} onClick={() => pickDays(n)}>
-                    {n}
-                    {l(" 天", "D")}
-                  </button>
-                ))}
-              </div>
-              <IconButton
-                className="outline"
-                label={l("刷新数据", "Refresh data")}
-                disabled={status.loading}
-                onClick={() => {
-                  status.reload();
-                  setRevision((n) => n + 1);
+          <>
+            {(projects.length > 1 || (!project && projects.length > 0)) && (
+              <Select
+                value={project?.id ?? ""}
+                label={l("项目", "Project")}
+                change={(id) => {
+                  location.hash = href("acquisition", id);
                 }}
-              >
-                <RefreshCw className={status.loading ? "spin" : ""} />
-              </IconButton>
-            </>
-          )
+                items={[
+                  ...(!project ? [{ value: "", label: l("选择项目", "Choose project") }] : []),
+                  ...projects.map((p) => ({ value: p.id, label: p.name })),
+                ]}
+              />
+            )}
+            <div className="switch">
+              {[7, 30, 90].map((n) => (
+                <button key={n} aria-pressed={days === n} onClick={() => pickDays(n)}>
+                  {n}
+                  {l(" 天", "D")}
+                </button>
+              ))}
+            </div>
+            <IconButton
+              className="outline"
+              label={l("刷新数据", "Refresh data")}
+              disabled={refreshing}
+              onClick={() => {
+                status.reload();
+                query.reload();
+              }}
+            >
+              <RefreshCw className={refreshing ? "spin" : ""} />
+            </IconButton>
+          </>
         }
       />
-      {status.error ? (
-        <Empty note={status.error} retry={status.reload} />
-      ) : !status.value ? (
-        <Busy />
-      ) : project ? (
-        <Analytics project={project} days={days} revision={revision} />
-      ) : (
+      {query.value ? (
+        <Report data={query.value} />
+      ) : status.value && projects.length === 0 ? (
         <Empty icon={FileChartColumn} title={l("尚无分析项目", "No analytics projects")} />
+      ) : query.error ? (
+        <Empty note={query.error} retry={query.reload} />
+      ) : (
+        <Busy />
       )}
       {details && project && <ProjectDetails project={project} close={() => setDetails(false)} />}
     </>
@@ -118,30 +142,6 @@ function ProjectDetails({ project, close }: { project: AnalyticsProjectSummary; 
       </dl>
     </Modal>
   );
-}
-
-function Analytics({
-  project,
-  days,
-  revision,
-}: {
-  project: AnalyticsProjectSummary;
-  days: number;
-  revision: number;
-}) {
-  const query = useResource(() => {
-    const to = new Date();
-    const from = new Date(to.getTime() - days * 86400000);
-    return apiClient.getAcquisitionSummary({
-      projectId: project.id,
-      from: from.toISOString(),
-      to: to.toISOString(),
-      limit: 30,
-    });
-  }, [project.id, days, revision].join(":"));
-  if (query.error) return <Empty note={query.error} retry={query.reload} />;
-  if (!query.value) return <Busy />;
-  return <Report data={query.value} />;
 }
 
 function Report({ data }: { data: AcquisitionSummaryResponse }) {
