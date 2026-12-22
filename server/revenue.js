@@ -23,7 +23,8 @@ export async function queryRevenueMetric({ dataSource, metric, query }) {
 
 async function createAggregateKpiResult({ dataSource, metric }) {
   const reportingCurrency = getReportingCurrency();
-  const totals = await getRevenueTotals(reportingCurrency);
+  const isCount = metric.key === "aggregate_transaction_count" || metric.key === "aggregate_customer_count";
+  const totals = isCount ? await getLocalTotals(reportingCurrency) : await getRevenueTotals(reportingCurrency);
   const rows = [];
   let value = 0;
 
@@ -57,7 +58,7 @@ async function createAggregateKpiResult({ dataSource, metric }) {
       { key: "value", label: metric.name, type: "number", format: metric.format, unit: metric.unit },
     ],
     rows,
-    meta: createMeta({ dataSource, metric, previousValue: value, warnings: totals.warnings }),
+    meta: createMeta({ dataSource, metric, warnings: isCount ? [] : totals.warnings }),
   };
 }
 
@@ -421,7 +422,7 @@ async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRan
   };
 }
 
-const getRevenueTotals = singleFlight(async (reportingCurrency) => {
+const getLocalTotals = singleFlight(async (reportingCurrency) => {
   const warnings = [];
   const zhupayRate = getFxRate("CNY", reportingCurrency);
   let totalRevenue = 0;
@@ -539,6 +540,15 @@ const getRevenueTotals = singleFlight(async (reportingCurrency) => {
     todayRevenue += Number(row.today_revenue ?? 0) * rate;
   }
 
+  return { totalRevenue, todayRevenue, transactionCount, customerCount, hasAnyData, warnings };
+});
+
+// Sub2API contributes profit only. A slow upstream or missing exchange
+// rate must not delay or mark the transaction and customer counts partial.
+const getRevenueTotals = singleFlight(async (reportingCurrency) => {
+  const local = await getLocalTotals(reportingCurrency);
+  let { totalRevenue, todayRevenue, hasAnyData } = local;
+  const warnings = [...local.warnings];
   const sub2apiConfig = getSub2ApiConfig();
   if (sub2apiConfig.configured) {
     if (sub2apiConfig.currency === reportingCurrency) {
@@ -558,8 +568,6 @@ const getRevenueTotals = singleFlight(async (reportingCurrency) => {
   return {
     totalRevenue: roundMoney(totalRevenue),
     todayRevenue: roundMoney(todayRevenue),
-    transactionCount,
-    customerCount,
     hasAnyData,
     warnings,
   };
@@ -625,7 +633,7 @@ function createMeta({ dataSource, metric, previousValue, warnings }) {
   const reportingCurrency = getReportingCurrency();
   const sourceWarnings = [];
   for (const [name, scheduler] of [["Zhupay", getZhupaySchedulerStatus()], ["Yizhifu", getYizhifuSchedulerStatus()]]) {
-    if (scheduler.enabled && scheduler.lastError) {
+    if (metric.key !== "aggregate_customer_count" && scheduler.enabled && scheduler.lastError) {
       sourceWarnings.push(`${name} sync failed. Stored data may be out of date.`);
     }
   }

@@ -91,6 +91,7 @@ export function DataSourcesPage({ dataSources, metrics, dashboards, theme }: Dat
     try {
       if (source.kind === "zhupay") {
         const status = await apiClient.getZhupayStatus();
+        if (status.scheduler?.enabled && status.scheduler.lastError) throw new Error(t("datasources.syncFailed"));
         setTestResults((current) => ({
           ...current,
           [source.id]: status.configured
@@ -102,6 +103,7 @@ export function DataSourcesPage({ dataSources, metrics, dashboards, theme }: Dat
 
       if (source.kind === "yizhifu") {
         const status = await apiClient.getYizhifuStatus();
+        if (status.scheduler?.enabled && status.scheduler.lastError) throw new Error(t("datasources.syncFailed"));
         setTestResults((current) => ({
           ...current,
           [source.id]: status.configured
@@ -149,6 +151,7 @@ export function DataSourcesPage({ dataSources, metrics, dashboards, theme }: Dat
 
       if (source.kind === "sub2api") {
         const status = await apiClient.getSub2ApiStatus();
+        if (status.lastError) throw new Error(status.lastError);
         setTestResults((current) => ({
           ...current,
           [source.id]: status.configured

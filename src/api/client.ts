@@ -160,6 +160,7 @@ export const apiClient = {
       merchantPrivateKeyConfigured: boolean;
       platformPublicKeyConfigured: boolean;
       orderCount: number;
+      scheduler?: { enabled: boolean; lastError: string | null };
       lastSnapshotAt?: string | null;
       lastOrderAt?: string | null;
     }>("/api/connectors/zhupay/status");
@@ -172,6 +173,7 @@ export const apiClient = {
       merchantPrivateKeyConfigured: boolean;
       platformPublicKeyConfigured: boolean;
       orderCount: number;
+      scheduler?: { enabled: boolean; lastError: string | null };
       lastSnapshotAt?: string | null;
       lastOrderAt?: string | null;
     }>("/api/connectors/yizhifu/status");

@@ -63,6 +63,11 @@ history. Each insert updates the Shanghai calendar day and the preceding
 day. Queries reconcile those maxima against current paid orders so late
 payments do not count twice. The original snapshots remain intact.
 
+Sub2API reads time out after 3 seconds by default. If a request fails,
+the dashboard flags partial results and retries the endpoint in the
+background on a refresh after 30 seconds. Manual sync bypasses the cache.
+Transaction and customer counts do not depend on Sub2API.
+
 Run `npm test` for unit tests. Set `TEST_DATABASE_URL` to a disposable
 PostgreSQL database to include migration, revenue and login isolation tests.
 The integration test creates and removes its own schema.

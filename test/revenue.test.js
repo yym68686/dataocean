@@ -26,20 +26,30 @@ test("an unavailable Sub2API has a deadline, then concurrent summaries recover t
   process.env.SUB2API_START_DATE = "2020-01-01";
   let calls = 0;
   let offline = true;
+  const aborted = [];
   t.mock.method(globalThis, "fetch", async (_url, { signal }) => {
     calls++;
     if (!offline) return Response.json({ data: { groups: [] } });
-    return new Promise((_, reject) => {
+    const request = new Promise((_, reject) => {
       const timer = setTimeout(() => reject(new Error("missing timeout")), 500);
       signal.addEventListener("abort", () => {
         clearTimeout(timer);
         reject(signal.reason);
       });
     });
+    aborted.push(request);
+    return request;
   });
   await assert.rejects(getSub2ApiSummary(), { status: 504 });
+  await Promise.allSettled(aborted);
   await new Promise((resolve) => setImmediate(resolve));
   offline = false;
+  await assert.rejects(getSub2ApiSummary(), { status: 504 });
+  assert.equal(calls, 2);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 31_000);
+  await assert.rejects(getSub2ApiSummary(), { status: 504 });
+  await new Promise((resolve) => setImmediate(resolve));
   await Promise.all([getSub2ApiSummary(), getSub2ApiSummary()]);
   assert.equal(calls, 4);
 });

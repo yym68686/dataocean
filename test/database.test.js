@@ -75,4 +75,14 @@ test("daily snapshot migration, live reconciliation and login under load", {
     .map((suffix) => queryRevenueMetric({ metric: { key: "aggregate_" + suffix }, query: {} })));
   assert.equal(totals, 1);
   assert.deepEqual(results.slice(0, 3).map((result) => result.rows[0].value), [21, 4, 0]);
+
+  process.env.SUB2API_ADMIN_API_KEY = "test-only";
+  process.env.SUB2API_CURRENCY = "CNY";
+  const upstream = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 502 }));
+  const count = await queryRevenueMetric({ metric: { key: "aggregate_customer_count" }, query: {} });
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.deepEqual(count.meta.warnings, []);
+  const revenue = await queryRevenueMetric({ metric: { key: "aggregate_total_revenue" }, query: {} });
+  assert.equal(revenue.rows[0].value, 21);
+  assert.match(revenue.meta.warnings[0], /Sub2API/);
 });

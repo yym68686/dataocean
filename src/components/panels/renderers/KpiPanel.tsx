@@ -31,11 +31,11 @@ export function KpiPanel({ panel }: KpiPanelProps) {
           <span className="mt-badge" data-intent="negative" title={error}>
             {t("common.error")}
           </span>
-        ) : (
+        ) : hasValue && result?.meta.previousValue !== undefined ? (
           <span className="mt-badge" data-intent={delta.intent === "neutral" ? undefined : delta.intent}>
             {delta.label}
           </span>
-        )}
+        ) : null}
         {warnings.length > 0 ? <span className="mt-badge" title={warnings.join("\n")}>{t("common.partial")}</span> : null}
         {loading ? <span>{t("common.querying")}</span> : result ? <span>{t(`common.${result.meta.freshness}`)}</span> : null}
       </div>

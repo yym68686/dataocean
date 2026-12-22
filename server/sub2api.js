@@ -7,6 +7,7 @@ const DEFAULT_CURRENCY = "USD";
 const DEFAULT_START_DATE = "2020-01-01";
 const DEFAULT_TIMEZONE = "Asia/Shanghai";
 const DEFAULT_CACHE_TTL_MS = 60_000;
+const RETRY_AFTER_MS = 30_000;
 
 const responseCache = new Map();
 const connectorState = {
@@ -350,8 +351,19 @@ async function callSub2Api(pathname, query = {}, { force = false } = {}) {
 
   const cacheKey = url.toString();
   const cached = responseCache.get(cacheKey);
-  if (!force && cached && Date.now() - cached.fetchedAt < config.cacheTtlMs) {
-    return cached.data;
+  if (!force && cached) {
+    const age = Date.now() - cached.fetchedAt;
+    if (cached.error) {
+      // While an endpoint is down, report the missing source immediately.
+      // Active dashboards probe again in the background. After a long idle
+      // period, wait for a fresh answer on the first visit.
+      if (age < 2 * DEFAULT_CACHE_TTL_MS) {
+        if (age >= RETRY_AFTER_MS) void fetchSub2Api(cacheKey).catch(() => {});
+        throw cached.error;
+      }
+    } else if (age < config.cacheTtlMs) {
+      return cached.data;
+    }
   }
 
   return fetchSub2Api(cacheKey);
@@ -385,6 +397,8 @@ const fetchSub2Api = singleFlight(async (cacheKey) => {
     connectorState.lastError = message;
     const error = new Error(message, { cause });
     error.status = timedOut ? 504 : 502;
+    responseCache.set(cacheKey, { error, fetchedAt: Date.now() });
+    trimCache();
     throw error;
   }
 
