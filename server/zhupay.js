@@ -382,6 +382,7 @@ async function callZhupay(path, params) {
 
   const response = await fetch(`${config.baseUrl}${path}`, {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(stringifyPayload(payload)),
   });

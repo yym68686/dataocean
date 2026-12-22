@@ -14,6 +14,11 @@ export function TablePanel({ panel }: TablePanelProps) {
   const { result, loading, error } = usePanelQuery(panel);
   const columns = result?.columns ?? [];
   const rows = result?.rows.slice(0, 20) ?? [];
+  const warnings = result?.meta.warnings ?? [];
+  let status = result ? t(`common.${result.meta.freshness}`) : "";
+  if (warnings.length) status = t("common.partial");
+  if (loading) status = t("common.querying");
+  if (error) status = t(result ? "common.stale" : "common.error");
 
   return (
     <div>
@@ -22,13 +27,15 @@ export function TablePanel({ panel }: TablePanelProps) {
           <h2 className="mt-card-title">{tx(panel.title)}</h2>
           <p className="mt-card-subtitle">{tx(panel.description)}</p>
         </div>
-        <span className="mt-badge" data-intent={error ? "negative" : undefined}>
-          {error ? t("common.error") : loading ? t("common.querying") : result?.meta.freshness ? t(`common.${result.meta.freshness}`) : ""}
+        <span className="mt-badge" data-intent={error ? "negative" : undefined} title={error || warnings.join("\n")}>
+          {status}
         </span>
       </div>
 
-      {error ? (
+      {error && !result ? (
         <div className="do-panel-error">{error}</div>
+      ) : loading && !result ? (
+        <div className="do-empty-state">{t("common.querying")}</div>
       ) : rows.length === 0 ? (
         <div className="do-empty-state">
           <h2>{t("panel.noRowsTitle")}</h2>

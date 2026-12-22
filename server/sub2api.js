@@ -1,3 +1,5 @@
+import { singleFlight } from "./singleFlight.js";
+
 const DEFAULT_BASE_URL = "https://s2a.ohmycdn.com";
 const DEFAULT_CHANNELS = ["codex", "codexplus"];
 const DEFAULT_PROFIT_RATE = 0.025;
@@ -352,31 +354,40 @@ async function callSub2Api(pathname, query = {}, { force = false } = {}) {
     return cached.data;
   }
 
-  const response = await fetch(url, {
-    headers: {
-      accept: "application/json",
-      "x-api-key": config.adminApiKey,
-    },
-  });
-  const text = await response.text();
-  let payload;
+  return fetchSub2Api(cacheKey);
+}
 
+const fetchSub2Api = singleFlight(async (cacheKey) => {
+  const config = assertConfigured();
+  let data;
   try {
-    payload = JSON.parse(text);
-  } catch {
-    payload = { message: text.slice(0, 200) };
-  }
-
-  if (!response.ok || payload?.code) {
-    const message = payload?.message || `Sub2API request failed with ${response.status}`;
+    const timeout = readIntegerEnv("SUB2API_TIMEOUT_MS", 3000);
+    const response = await fetch(cacheKey, {
+      signal: AbortSignal.timeout(timeout > 0 ? timeout : 3000),
+      headers: {
+        accept: "application/json",
+        "x-api-key": config.adminApiKey,
+      },
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`Sub2API request failed with ${response.status}`);
+    }
+    const payload = await response.json();
+    if (payload?.code) throw new Error("Sub2API returned an error");
+    data = payload?.data ?? payload;
+    const field = new URL(cacheKey).pathname.endsWith("/groups") ? "groups" : "trend";
+    if (!Array.isArray(data?.[field])) throw new Error(`Invalid Sub2API ${field} response`);
+  } catch (cause) {
+    const timedOut = cause.name === "TimeoutError";
+    const message = timedOut ? "Sub2API request timed out" : cause.message;
     connectorState.lastErrorAt = new Date().toISOString();
     connectorState.lastError = message;
-    const error = new Error(message);
-    error.status = response.status || 502;
+    const error = new Error(message, { cause });
+    error.status = timedOut ? 504 : 502;
     throw error;
   }
 
-  const data = payload?.data ?? payload;
   responseCache.set(cacheKey, {
     fetchedAt: Date.now(),
     data,
@@ -385,7 +396,7 @@ async function callSub2Api(pathname, query = {}, { force = false } = {}) {
   connectorState.lastFetchedAt = new Date().toISOString();
   connectorState.lastError = null;
   return data;
-}
+});
 
 function assertConfigured() {
   const config = getSub2ApiConfig();

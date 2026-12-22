@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChartSpec, QueryResult } from "../domain/types";
+import type { ChartQuerySpec, ChartSpec, QueryResult } from "../domain/types";
 import { apiClient } from "../api/client";
 
 type QueryState = {
@@ -17,11 +17,17 @@ type PanelQueryCacheEntry = {
 const PANEL_QUERY_CACHE_LIMIT = 200;
 const panelQueryCache = new Map<string, PanelQueryCacheEntry>();
 
+// PostgreSQL jsonb and JS literals may enumerate the same fields differently.
+function panelQueryKey({ dataSourceId, metric, timeRange, dimensions, filters = {} }: ChartQuerySpec) {
+  const sortedFilters = Object.keys(filters).sort().map((key) => [key, filters[key]]);
+  return JSON.stringify([dataSourceId, metric, timeRange, dimensions, sortedFilters]);
+}
+
 export function usePanelQuery(panel: ChartSpec) {
   const panelRef = useRef(panel);
   panelRef.current = panel;
   const refreshInterval = panel.query.refreshIntervalMs;
-  const key = useMemo(() => JSON.stringify(panel.query), [panel.query]);
+  const key = useMemo(() => panelQueryKey(panel.query), [panel.query]);
   const [state, setState] = useState<QueryState>(() => getInitialQueryState(key, refreshInterval));
 
   useEffect(() => {
@@ -44,14 +50,16 @@ export function usePanelQuery(panel: ChartSpec) {
 
     async function run() {
       try {
-        setState((current) => ({ ...current, loading: !current.result }));
+        setState((current) => ({ result: current.result, loading: !current.result }));
         const result = await fetchPanelQuery(panelRef.current, key);
         if (!cancelled) {
           setState({ result, loading: false });
         }
       } catch (error) {
         if (!cancelled) {
+          const previous = panelQueryCache.get(key)?.result;
           setState({
+            result: previous && { ...previous, meta: { ...previous.meta, freshness: "stale" } },
             loading: false,
             error: error instanceof Error ? error.message : "Unknown query error",
           });
@@ -118,6 +126,7 @@ async function fetchPanelQuery(panel: ChartSpec, key: string) {
   const promise = apiClient
     .executePanel(panel)
     .then((result) => {
+      if (panelQueryCache.get(key)?.promise !== promise) return result;
       panelQueryCache.set(key, {
         result,
         fetchedAt: Date.now(),

@@ -1,4 +1,5 @@
-import { pool } from "./database.js";
+import { revenuePool } from "./database.js";
+import { singleFlight } from "./singleFlight.js";
 import { getFxRate, getReportingCurrency, normalizeCurrency, roundMoney } from "./currency.js";
 import {
   getSub2ApiAggregateProfitRows,
@@ -6,7 +7,8 @@ import {
   getSub2ApiRevenueEntryRows,
   getSub2ApiSummary,
 } from "./sub2api.js";
-import { getYizhifuSnapshotAdjustmentRows } from "./yizhifu.js";
+import { getYizhifuDay, getYizhifuSchedulerStatus, getYizhifuSnapshotAdjustmentRows } from "./yizhifu.js";
+import { getZhupaySchedulerStatus } from "./zhupay.js";
 
 export async function queryRevenueMetric({ dataSource, metric, query }) {
   if (metric.key === "aggregate_revenue_trend") {
@@ -70,7 +72,7 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
   if (zhupayRate === null) {
     warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; Zhupay is excluded from aggregate total.`);
   } else {
-    const zhupay = await pool.query(
+    const zhupay = await revenuePool.query(
       `
         select coalesce(endtime, addtime, updated_at) as paid_at, money
         from zhupay_orders
@@ -93,7 +95,7 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
   if (yizhifuRate === null) {
     warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; Yizhifu is excluded from aggregate total.`);
   } else {
-    const yizhifu = await pool.query(
+    const yizhifu = await revenuePool.query(
       `
         select coalesce(endtime, addtime, updated_at) as paid_at, money
         from yizhifu_orders
@@ -113,7 +115,7 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
     });
   }
 
-  const creem = await pool.query(
+  const creem = await revenuePool.query(
     `
       select source_created_at as paid_at,
              currency,
@@ -148,7 +150,7 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
     });
   }
 
-  const manual = await pool.query(
+  const manual = await revenuePool.query(
     `
       select received_at as paid_at, currency, amount as money
       from manual_revenue_entries
@@ -228,7 +230,7 @@ async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRan
   if (zhupayRate === null) {
     warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; Zhupay rows do not have normalized values.`);
   }
-  const zhupay = await pool.query(
+  const zhupay = await revenuePool.query(
     `
       select
         coalesce(endtime, addtime, updated_at) as received_at,
@@ -263,7 +265,7 @@ async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRan
   if (yizhifuRate === null) {
     warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; Yizhifu rows do not have normalized values.`);
   }
-  const yizhifu = await pool.query(
+  const yizhifu = await revenuePool.query(
     `
       select
         coalesce(endtime, addtime, updated_at) as received_at,
@@ -309,7 +311,7 @@ async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRan
     }));
   }
 
-  const creem = await pool.query(
+  const creem = await revenuePool.query(
     `
       select
         source_created_at as received_at,
@@ -350,7 +352,7 @@ async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRan
     }));
   }
 
-  const manual = await pool.query(
+  const manual = await revenuePool.query(
     `
       select
         id,
@@ -419,7 +421,7 @@ async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRan
   };
 }
 
-async function getRevenueTotals(reportingCurrency) {
+const getRevenueTotals = singleFlight(async (reportingCurrency) => {
   const warnings = [];
   const zhupayRate = getFxRate("CNY", reportingCurrency);
   let totalRevenue = 0;
@@ -428,7 +430,7 @@ async function getRevenueTotals(reportingCurrency) {
   let customerCount = 0;
   let hasAnyData = false;
 
-  const zhupay = await pool.query(`
+  const zhupay = await revenuePool.query(`
       select
         coalesce(sum(money), 0)::numeric as total_revenue,
         coalesce(sum(money) filter (where coalesce(endtime, addtime, updated_at) >= date_trunc('day', now())), 0)::numeric as today_revenue,
@@ -448,7 +450,7 @@ async function getRevenueTotals(reportingCurrency) {
   }
 
   const yizhifuRate = getFxRate("CNY", reportingCurrency);
-  const yizhifu = await pool.query(`
+  const yizhifu = await revenuePool.query(`
       select
         coalesce(sum(money), 0)::numeric as total_revenue,
         coalesce(sum(money) filter (
@@ -462,7 +464,7 @@ async function getRevenueTotals(reportingCurrency) {
   const yizhifuSnapshotAdjustments = await getYizhifuSnapshotAdjustmentRows();
   const yizhifuAdjustmentRevenue = yizhifuSnapshotAdjustments.reduce((sum, row) => sum + Number(row.money ?? 0), 0);
   const yizhifuAdjustmentTransactions = yizhifuSnapshotAdjustments.reduce((sum, row) => sum + Number(row.orders ?? 0), 0);
-  const todayKey = getDateKeyInTimeZone(new Date(), "Asia/Shanghai");
+  const todayKey = getYizhifuDay(new Date());
   const yizhifuAdjustmentTodayRevenue = yizhifuSnapshotAdjustments
     .filter((row) => row.day === todayKey)
     .reduce((sum, row) => sum + Number(row.money ?? 0), 0);
@@ -477,7 +479,7 @@ async function getRevenueTotals(reportingCurrency) {
     todayRevenue += (Number(yizhifuRow.today_revenue ?? 0) + yizhifuAdjustmentTodayRevenue) * yizhifuRate;
   }
 
-  const creem = await pool.query(`
+  const creem = await revenuePool.query(`
     select
       currency,
       coalesce(sum(net_amount), 0)::numeric as total_revenue,
@@ -510,11 +512,11 @@ async function getRevenueTotals(reportingCurrency) {
     todayRevenue += Number(row.today_revenue ?? 0) * rate;
   }
 
-  const customers = await pool.query("select count(*)::int as count from creem_customers");
+  const customers = await revenuePool.query("select count(*)::int as count from creem_customers");
   customerCount = Number(customers.rows[0]?.count ?? 0);
   hasAnyData = hasAnyData || customerCount > 0;
 
-  const manual = await pool.query(`
+  const manual = await revenuePool.query(`
     select
       currency,
       coalesce(sum(amount), 0)::numeric as total_revenue,
@@ -561,7 +563,7 @@ async function getRevenueTotals(reportingCurrency) {
     hasAnyData,
     warnings,
   };
-}
+});
 
 function addRowsToBuckets({ rows, seriesName, stepSeconds, rate, seriesBuckets, totalBuckets }) {
   for (const row of rows) {
@@ -621,6 +623,12 @@ function createRevenueEntryRow({ receivedAt, receivedAtDateOnly = false, provide
 
 function createMeta({ dataSource, metric, previousValue, warnings }) {
   const reportingCurrency = getReportingCurrency();
+  const sourceWarnings = [];
+  for (const [name, scheduler] of [["Zhupay", getZhupaySchedulerStatus()], ["Yizhifu", getYizhifuSchedulerStatus()]]) {
+    if (scheduler.enabled && scheduler.lastError) {
+      sourceWarnings.push(`${name} sync failed. Stored data may be out of date.`);
+    }
+  }
   return {
     metric: { ...metric, unit: metric.format === "currency" ? reportingCurrency : metric.unit },
     dataSource,
@@ -628,7 +636,7 @@ function createMeta({ dataSource, metric, previousValue, warnings }) {
     freshness: "live",
     generatedAt: new Date().toISOString(),
     previousValue,
-    warnings,
+    warnings: [...warnings, ...sourceWarnings],
   };
 }
 
@@ -662,15 +670,4 @@ function getDailyRangeWindow(timeRange) {
     start: new Date(now - config.durationMs),
     stepSeconds: 24 * 60 * 60,
   };
-}
-
-function getDateKeyInTimeZone(date, timeZone) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
 }

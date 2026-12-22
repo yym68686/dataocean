@@ -51,6 +51,22 @@ Implemented:
 - global time-range selector
 - local Market Terminal design system
 
+## Dashboard reliability
+
+The default PostgreSQL connection budget of 10 reserves 3 connections for
+aggregate revenue reads with a 10-second statement timeout. The other 7
+serve authentication, ingestion and regular application queries. Setting
+`PG_POOL_SIZE=1` disables isolation.
+
+Startup builds `yizhifu_daily_snapshots` once from the append-only snapshot
+history. Each insert updates the Shanghai calendar day and the preceding
+day. Queries reconcile those maxima against current paid orders so late
+payments do not count twice. The original snapshots remain intact.
+
+Run `npm test` for unit tests. Set `TEST_DATABASE_URL` to a disposable
+PostgreSQL database to include migration, revenue and login isolation tests.
+The integration test creates and removes its own schema.
+
 ## Run Locally
 
 The easiest full-stack local run is Docker Compose:
@@ -379,6 +395,7 @@ SUB2API_CURRENCY=USD
 SUB2API_START_DATE=2020-01-01
 SUB2API_TIMEZONE=Asia/Shanghai
 SUB2API_CACHE_TTL_MS=60000
+SUB2API_TIMEOUT_MS=3000
 ```
 
 Refresh the live cache after setting credentials:

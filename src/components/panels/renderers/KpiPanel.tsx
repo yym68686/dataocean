@@ -28,7 +28,7 @@ export function KpiPanel({ panel }: KpiPanelProps) {
       <div className="mt-kpi-value">{loading ? "..." : value}</div>
       <div className="mt-kpi-meta">
         {error ? (
-          <span className="mt-badge" data-intent="negative">
+          <span className="mt-badge" data-intent="negative" title={error}>
             {t("common.error")}
           </span>
         ) : (
@@ -37,7 +37,7 @@ export function KpiPanel({ panel }: KpiPanelProps) {
           </span>
         )}
         {warnings.length > 0 ? <span className="mt-badge" title={warnings.join("\n")}>{t("common.partial")}</span> : null}
-        <span>{result?.meta.freshness ? t(`common.${result.meta.freshness}`) : t("common.querying")}</span>
+        {loading ? <span>{t("common.querying")}</span> : result ? <span>{t(`common.${result.meta.freshness}`)}</span> : null}
       </div>
     </div>
   );

@@ -63,6 +63,7 @@ export function TimeSeriesPanel({ panel, theme }: TimeSeriesPanelProps) {
     [panel, selectedRange],
   );
   const { result, loading, error } = usePanelQuery(queryPanel);
+  const showError = Boolean(error && !result);
   const chartSeries = useMemo(
     () => createChartSeries(
       result?.rows ?? [],
@@ -135,7 +136,7 @@ export function TimeSeriesPanel({ panel, theme }: TimeSeriesPanelProps) {
       chartRef.current = null;
       seriesRefs.current = new Map();
     };
-  }, [intlLocale, panel.style?.seriesStyle, theme]);
+  }, [intlLocale, panel.style?.seriesStyle, theme, showError]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -177,7 +178,7 @@ export function TimeSeriesPanel({ panel, theme }: TimeSeriesPanelProps) {
     if (chartSeries.some((series) => series.data.length > 0)) {
       chart.timeScale().fitContent();
     }
-  }, [chartSeries, displayUnit, intlLocale, panel, result, theme]);
+  }, [chartSeries, displayUnit, intlLocale, panel, result, theme, showError]);
 
   return (
     <div className="do-chart-panel">
@@ -211,7 +212,8 @@ export function TimeSeriesPanel({ panel, theme }: TimeSeriesPanelProps) {
         {result?.meta.warnings?.length ? (
           <span className="mt-badge" title={result.meta.warnings.join("\n")}>{t("common.partial")}</span>
         ) : null}
-        <span className="do-refresh-label">{loading ? t("common.querying") : result?.meta.freshness ? t(`common.${result.meta.freshness}`) : t("common.idle")}</span>
+        {error ? <span className="mt-badge" data-intent="negative" title={error}>{t("common.error")}</span> : null}
+        <span className="do-refresh-label">{loading ? t("common.querying") : result?.meta.freshness ? t(`common.${result.meta.freshness}`) : ""}</span>
       </div>
 
       {chartSeries.length > 1 ? (
@@ -225,7 +227,7 @@ export function TimeSeriesPanel({ panel, theme }: TimeSeriesPanelProps) {
         </div>
       ) : null}
 
-      {error ? <div className="do-panel-error">{error}</div> : <div className="do-lightweight-chart" ref={containerRef} />}
+      {showError ? <div className="do-panel-error">{error}</div> : <div className="do-lightweight-chart" ref={containerRef} />}
     </div>
   );
 }

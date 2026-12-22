@@ -28,12 +28,26 @@ const DEFAULT_ANALYTICS_PROJECT_NAME = process.env.DATAOCEAN_DEFAULT_PROJECT_NAM
 const DEFAULT_ANALYTICS_PUBLIC_KEY = process.env.DATAOCEAN_PUBLIC_WRITE_KEY?.trim() || "";
 const DEFAULT_ANALYTICS_SERVER_KEY = process.env.DATAOCEAN_SERVER_KEY?.trim() || "";
 
-export const pool = new Pool({
+const poolOptions = {
   connectionString,
   connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT_MS ?? 5000),
-  max: Number(process.env.PG_POOL_SIZE ?? 10),
   ssl: process.env.PGSSLMODE === "require" ? { rejectUnauthorized: false } : undefined,
+};
+// Keep the connection budget unchanged. Revenue queries cannot take the
+// connections used by login, health checks, ingestion and scheduler writes.
+const poolSize = Number(process.env.PG_POOL_SIZE) || 10;
+const revenueSlots = Math.min(3, Math.ceil(poolSize / 4));
+export const pool = new Pool({ ...poolOptions, max: Math.max(1, poolSize - revenueSlots) });
+export const revenuePool = poolSize <= 1 ? pool : new Pool({
+  ...poolOptions,
+  max: revenueSlots,
+  application_name: "dataocean-revenue",
+  statement_timeout: 10_000,
 });
+
+for (const db of new Set([pool, revenuePool])) {
+  db.on("error", (error) => console.error("Idle PostgreSQL connection failed", error.code));
+}
 
 export async function waitForDatabase({ retries = 30, delayMs = 1000 } = {}) {
   let lastError;
@@ -439,6 +453,7 @@ export async function migrateDatabase() {
     create index if not exists analytics_attributions_first_source_idx on analytics_attributions (project_id, first_source, first_referrer_host);
   `);
 
+  await ensureYizhifuDailySnapshots();
   await ensureDefaultAnalyticsProject();
   await pool.query(
     `
@@ -450,6 +465,66 @@ export async function migrateDatabase() {
   );
 
   await ensureDefaultAppStateResources();
+}
+
+// Snapshots are append-only. Install the trigger and backfill in one
+// transaction so neither an overlapping deployment nor a late insert can
+// leave a gap. The trigger also covers inserts by the previous app version.
+async function ensureYizhifuDailySnapshots() {
+  await pool.query(`
+    select pg_advisory_xact_lock(hashtext('dataocean.yizhifu_daily_snapshots'));
+    create table if not exists yizhifu_daily_snapshots (
+      day date primary key,
+      snapshot_revenue numeric(14,2) not null,
+      snapshot_orders integer not null
+    );
+
+    create or replace function record_yizhifu_daily_snapshot() returns trigger
+    language plpgsql as $$
+    declare
+      local_day date := (new.captured_at at time zone 'Asia/Shanghai')::date;
+    begin
+      insert into yizhifu_daily_snapshots as d (day, snapshot_revenue, snapshot_orders)
+      values
+        (local_day - 1, coalesce(new.order_money_lastday, 0), coalesce(new.order_num_lastday, 0)),
+        (local_day, coalesce(new.order_money_today, 0), coalesce(new.order_num_today, 0))
+      on conflict (day) do update set
+        snapshot_revenue = greatest(d.snapshot_revenue, excluded.snapshot_revenue),
+        snapshot_orders = greatest(d.snapshot_orders, excluded.snapshot_orders)
+      where d.snapshot_revenue < excluded.snapshot_revenue or d.snapshot_orders < excluded.snapshot_orders;
+      return null;
+    end $$;
+
+    do $$
+    begin
+      if not exists (
+        select 1 from pg_trigger where tgrelid = 'yizhifu_merchant_snapshots'::regclass
+          and tgname = 'yizhifu_daily_after_insert'
+      ) then
+        create trigger yizhifu_daily_after_insert after insert on yizhifu_merchant_snapshots
+          for each row execute function record_yizhifu_daily_snapshot();
+
+        insert into yizhifu_daily_snapshots (day, snapshot_revenue, snapshot_orders)
+        with captured_days as (
+          select (captured_at at time zone 'Asia/Shanghai')::date as day,
+                 max(coalesce(order_money_today, 0)) as today_money,
+                 max(coalesce(order_num_today, 0)) as today_orders,
+                 max(coalesce(order_money_lastday, 0)) as previous_money,
+                 max(coalesce(order_num_lastday, 0)) as previous_orders
+          from yizhifu_merchant_snapshots
+          group by 1
+        )
+        select day, max(revenue), max(orders) from (
+          select day, today_money as revenue, today_orders as orders from captured_days
+          union all
+          select day - 1, previous_money, previous_orders from captured_days
+        ) as candidates
+        group by day
+        on conflict (day) do update set
+          snapshot_revenue = excluded.snapshot_revenue, snapshot_orders = excluded.snapshot_orders;
+      end if;
+    end $$;
+  `);
 }
 
 async function ensureDefaultAnalyticsProject() {

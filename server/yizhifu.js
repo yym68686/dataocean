@@ -1,5 +1,6 @@
 import { createSign, createVerify } from "node:crypto";
-import { pool } from "./database.js";
+import { pool, revenuePool } from "./database.js";
+import { singleFlight } from "./singleFlight.js";
 
 const DEFAULT_BASE_URL = "https://vip1.zhunfu.cn";
 const DEFAULT_SYNC_INTERVAL_MS = 60_000;
@@ -375,45 +376,31 @@ export async function getYizhifuSummary() {
   };
 }
 
+const shanghaiDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" });
+
+export function getYizhifuDay(date) {
+  return shanghaiDay.format(date);
+}
+
 export async function getYizhifuSnapshotAdjustmentRows({ start = null } = {}) {
-  const startIso = start ? start.toISOString() : null;
-  const result = await pool.query(
+  const rows = await loadSnapshotAdjustments();
+  if (!start) return rows;
+  const firstDay = getYizhifuDay(start);
+  return rows.filter((row) => row.day >= firstDay);
+}
+
+// Reconcile with live orders, including late payments, rather than persisting
+// the difference. The daily maxima are updated when each snapshot arrives.
+const loadSnapshotAdjustments = singleFlight(async () => {
+  const result = await revenuePool.query(
     `
-      with snapshot_candidates as (
-        select
-          (captured_at at time zone 'Asia/Shanghai')::date as day,
-          max(coalesce(order_money_today, 0)) as revenue,
-          max(coalesce(order_num_today, 0)) as orders
-        from yizhifu_merchant_snapshots
-        where ($1::timestamptz is null or (captured_at at time zone 'Asia/Shanghai')::date >= ($1::timestamptz at time zone 'Asia/Shanghai')::date)
-        group by (captured_at at time zone 'Asia/Shanghai')::date
-
-        union all
-
-        select
-          ((captured_at at time zone 'Asia/Shanghai')::date - 1) as day,
-          max(coalesce(order_money_lastday, 0)) as revenue,
-          max(coalesce(order_num_lastday, 0)) as orders
-        from yizhifu_merchant_snapshots
-        where ($1::timestamptz is null or ((captured_at at time zone 'Asia/Shanghai')::date - 1) >= ($1::timestamptz at time zone 'Asia/Shanghai')::date)
-        group by ((captured_at at time zone 'Asia/Shanghai')::date - 1)
-      ),
-      daily_snapshots as (
-        select
-          day,
-          max(revenue) as snapshot_revenue,
-          max(orders) as snapshot_orders
-        from snapshot_candidates
-        group by day
-      ),
-      daily_paid_orders as (
+      with daily_paid_orders as (
         select
           (coalesce(endtime, addtime, updated_at) at time zone 'Asia/Shanghai')::date as day,
           coalesce(sum(money), 0) as paid_revenue,
           count(*)::int as paid_orders
         from yizhifu_orders
         where status = 1
-          and ($1::timestamptz is null or (coalesce(endtime, addtime, updated_at) at time zone 'Asia/Shanghai')::date >= ($1::timestamptz at time zone 'Asia/Shanghai')::date)
         group by (coalesce(endtime, addtime, updated_at) at time zone 'Asia/Shanghai')::date
       )
       select
@@ -421,16 +408,14 @@ export async function getYizhifuSnapshotAdjustmentRows({ start = null } = {}) {
         daily_snapshots.day::timestamp as paid_at,
         greatest(daily_snapshots.snapshot_revenue - coalesce(daily_paid_orders.paid_revenue, 0), 0)::numeric as money,
         greatest(daily_snapshots.snapshot_orders - coalesce(daily_paid_orders.paid_orders, 0), 0)::int as orders
-      from daily_snapshots
+      from yizhifu_daily_snapshots as daily_snapshots
       left join daily_paid_orders on daily_paid_orders.day = daily_snapshots.day
       where daily_snapshots.snapshot_revenue > coalesce(daily_paid_orders.paid_revenue, 0)
       order by daily_snapshots.day asc
     `,
-    [startIso],
   );
-
   return result.rows;
-}
+});
 
 async function callYizhifu(path, params) {
   const config = assertConfigured();
@@ -444,6 +429,7 @@ async function callYizhifu(path, params) {
 
   const response = await fetch(`${config.baseUrl}${path}`, {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(stringifyPayload(payload)),
   });

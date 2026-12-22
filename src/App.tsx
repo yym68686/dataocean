@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { apiClient, clearStoredToken, getStoredToken, setStoredToken, type AuthResponse } from "./api/client";
+import { ApiError, apiClient, clearStoredToken, getStoredToken, setStoredToken, type AuthResponse } from "./api/client";
 import { alerts, dashboard, dashboards, dataSources, metrics, templates } from "./data/seed";
 import { timeRanges } from "./domain/constants";
 import type { AppData, AppSection, AuthUser, ThemeMode, TimeRange } from "./domain/types";
@@ -50,6 +50,7 @@ export default function App() {
     return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   });
   const [authUser, setAuthUser] = useState<AuthUser | null | undefined>(undefined);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [appData, setAppData] = useState<AppData>(fallbackAppData);
   const [issuedApiKey, setIssuedApiKey] = useState<string | undefined>();
   const [appError, setAppError] = useState("");
@@ -96,16 +97,19 @@ export default function App() {
       try {
         const [{ user }, state] = await Promise.all([apiClient.me(), apiClient.getState()]);
         if (!cancelled) {
+          setAppError("");
           setAuthUser(user);
           setAppData(state);
           setActiveRange(state.dashboard.defaultTimeRange);
           setSelectedPanelId(state.dashboard.panels[4]?.id ?? state.dashboard.panels[0]?.id);
         }
       } catch (error) {
-        clearStoredToken();
-        clearWorkspacePageCaches();
-        if (!cancelled) {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 401) {
+          clearStoredToken();
+          clearWorkspacePageCaches();
           setAuthUser(null);
+        } else {
           setAppError(error instanceof Error ? error.message : t("app.restoreFailed"));
         }
       }
@@ -116,7 +120,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [restoreAttempt]);
 
   useEffect(() => {
     const dashboardChanged = previousDashboardIdRef.current !== activeDashboard.id;
@@ -143,20 +147,18 @@ export default function App() {
     }
   }, [authUser, refreshCurrencySettings]);
 
-  async function loadAppData() {
-    const state = await apiClient.getState();
-    setAppData(state);
-    setActiveRange(state.dashboard.defaultTimeRange);
-    setSelectedPanelId(state.dashboard.panels[4]?.id ?? state.dashboard.panels[0]?.id);
+  function restoreWorkspace() {
+    setAppError("");
+    setAuthUser(undefined);
+    setRestoreAttempt((attempt) => attempt + 1);
   }
 
-  async function handleAuthenticated(response: AuthResponse) {
+  function handleAuthenticated(response: AuthResponse) {
     clearWorkspacePageCaches();
     setStoredToken(response.token);
-    setAuthUser(response.user);
     setIssuedApiKey(response.apiKey);
-    setAppError("");
-    await loadAppData();
+    // Mount panels only after the saved dashboard has loaded.
+    restoreWorkspace();
   }
 
   async function handleLogout() {
@@ -194,16 +196,22 @@ export default function App() {
             <span className="mt-brand-mark" aria-hidden="true" />
             <div>
               <h1>DataOcean</h1>
-              <p>{t("app.restoringSession")}</p>
+              <p>{t(appError ? "app.restoreFailed" : "app.restoringSession")}</p>
             </div>
           </div>
+          {appError ? (
+            <div className="do-auth-form">
+              <div className="do-auth-error" role="alert">{appError}</div>
+              <button type="button" className="mt-button" onClick={restoreWorkspace}>{t("common.refresh")}</button>
+            </div>
+          ) : null}
         </section>
       </main>
     );
   }
 
   if (authUser === null) {
-    return <LoginPage theme={theme} onThemeChange={toggleTheme} onAuthenticated={(response) => void handleAuthenticated(response)} />;
+    return <LoginPage theme={theme} onThemeChange={toggleTheme} onAuthenticated={handleAuthenticated} />;
   }
 
   const isAdmin = authUser.role === "admin";
