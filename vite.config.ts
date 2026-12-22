@@ -6,6 +6,8 @@ export default defineConfig(({ mode }) => {
   const port = Number(env.DATAOCEAN_PORT) || 8080;
   return {
     plugins: [react()],
+    // Use fresh URLs for browsers that already cached HTML under /assets/*.js.
+    build: { assetsDir: "assets/ui" },
     server: {
       port: 5173,
       proxy: { "/api": "http://127.0.0.1:" + port },

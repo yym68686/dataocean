@@ -617,12 +617,18 @@ app.delete("/api/dashboards/:dashboardId/panels/:panelId", requireAuth, requireA
 }));
 
 app.use(express.static(distDir, { index: false }));
+// A rolling deployment can briefly send a new chunk URL to an older
+// replica. The edge caches 200s under /assets/ as immutable for a year.
+// Never let the SPA document become that chunk's cached response.
+app.use("/assets", (_req, res) => {
+  res.set("Cache-Control", "no-store").sendStatus(404);
+});
 app.use((req, res, next) => {
   if (req.path.startsWith("/api/")) {
     next();
     return;
   }
-  res.sendFile(path.join(distDir, "index.html"));
+  res.set("Cache-Control", "no-cache").sendFile(path.join(distDir, "index.html"));
 });
 
 app.use((req, res) => {
