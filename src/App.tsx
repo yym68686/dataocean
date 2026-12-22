@@ -1,389 +1,505 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, apiClient, clearStoredToken, getStoredToken, setStoredToken, type AuthResponse } from "./api/client";
-import { alerts, dashboard, dashboards, dataSources, metrics, templates } from "./data/seed";
-import { timeRanges } from "./domain/constants";
-import type { AppData, AppSection, AuthUser, ThemeMode, TimeRange } from "./domain/types";
-import { AlertsPage } from "./pages/AlertsPage";
-import { AdminUsersPage } from "./pages/AdminUsersPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { DataSourcesPage } from "./pages/DataSourcesPage";
-import { LoginPage } from "./pages/LoginPage";
-import { clearManualRevenuePageCache } from "./pages/ManualRevenuePage";
-import { MetricsPage } from "./pages/MetricsPage";
-import { TemplatesPage } from "./pages/TemplatesPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { Inspector } from "./components/Inspector";
-import { setQueryCatalog } from "./services/queryEngine";
-import { clearPanelQueryCache } from "./hooks/usePanelQuery";
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ArrowUpRight,
+  Bell,
+  BookOpenText,
+  Check,
+  ChevronDown,
+  CircleUserRound,
+  Database,
+  Gauge,
+  Layers3,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MonitorCog,
+  Search,
+  Settings2,
+  TrendingUp,
+  Users,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  apiClient,
+  ApiError,
+  clearStoredToken,
+  getStoredToken,
+  setStoredToken,
+  type AuthResponse,
+} from "./api/client";
+import type { AppData, AuthUser, ThemeMode } from "./domain/types";
+import { clearPanelQueryCache, invalidatePanelQueries } from "./hooks/usePanelQuery";
 import { useDisplayCurrency } from "./lib/displayCurrency";
 import { useI18n } from "./lib/i18n";
+import { href, readRoute, useWorkspace, Workspace, type Section } from "./lib/workspace";
+import { Avatar, Brand, Busy, Currency, Empty, IconButton, LanguageButton, Modal, ThemeButton } from "./ui/common";
+import LoginPage from "./pages/LoginPage";
 
-const sections: AppSection[] = [
-  "command",
-  "datasources",
-  "metrics",
-  "alerts",
-  "templates",
-  "settings",
-];
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const DataSourcesPage = lazy(() => import("./pages/DataSourcesPage"));
+const MetricsPage = lazy(() => import("./pages/MetricsPage"));
+const AdminUsersPage = lazy(() => import("./pages/AdminUsersPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const ManualRevenuePage = lazy(() => import("./pages/ManualRevenuePage"));
+const AlertsPage = lazy(() => import("./pages/AlertsPage"));
+const TemplatesPage = lazy(() => import("./pages/TemplatesPage"));
+const AcquisitionPage = lazy(() => import("./pages/AcquisitionPage"));
 
-const adminSections: AppSection[] = ["admin-users"];
-
-const fallbackAppData: AppData = {
-  dataSources,
-  metrics,
-  dashboard,
-  dashboards,
-  alerts,
-  templates,
-};
+type Session = { user: AuthUser; data: AppData };
 
 export default function App() {
-  const { t, tx, te, toggleLocale } = useI18n();
-  const { displayCurrency, refreshCurrencySettings, setDisplayCurrency, supportedDisplayCurrencies } = useDisplayCurrency();
-  const [activeSection, setActiveSection] = useState<AppSection>("command");
-  const [theme, setTheme] = useState<ThemeMode>(() => {
-    const stored = window.localStorage.getItem("dataocean-theme");
-    if (stored === "light" || stored === "dark") {
-      return stored;
-    }
-    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  });
-  const [authUser, setAuthUser] = useState<AuthUser | null | undefined>(undefined);
-  const [restoreAttempt, setRestoreAttempt] = useState(0);
-  const [appData, setAppData] = useState<AppData>(fallbackAppData);
-  const [issuedApiKey, setIssuedApiKey] = useState<string | undefined>();
-  const [appError, setAppError] = useState("");
-  const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [activeRange, setActiveRange] = useState<TimeRange>(fallbackAppData.dashboard.defaultTimeRange);
-  const [selectedPanelId, setSelectedPanelId] = useState(
-    fallbackAppData.dashboard.panels[4]?.id ?? fallbackAppData.dashboard.panels[0]?.id,
+  const { l } = useI18n();
+  const { refreshCurrencySettings } = useDisplayCurrency();
+  const [theme, changeTheme] = useState<ThemeMode>(() =>
+    document.documentElement.dataset.theme === "dark" ? "dark" : "light",
   );
-
-  const dashboards = useMemo(
-    () => (appData.dashboards?.length ? appData.dashboards : [appData.dashboard]),
-    [appData.dashboard, appData.dashboards],
-  );
-  const activeDashboard = useMemo(
-    () => getDashboardForSection(activeSection, dashboards, appData.dashboard),
-    [activeSection, appData.dashboard, dashboards],
-  );
-  const previousDashboardIdRef = useRef(activeDashboard.id);
-  const selectedPanel = useMemo(
-    () => activeDashboard.panels.find((panel) => panel.id === selectedPanelId) ?? activeDashboard.panels[0],
-    [activeDashboard.panels, selectedPanelId],
-  );
+  const [route, setRoute] = useState(readRoute);
+  const [session, setSession] = useState<Session | null>();
+  const [issuedKey, setIssuedKey] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  const [expired, setExpired] = useState(false);
+  const [error, setError] = useState<false | "boot" | "saved">(false);
+  const [notice, notify] = useState("");
+  const [revision, setRevision] = useState(0);
+  const refresh = useCallback(() => {
+    invalidatePanelQueries();
+    setRevision((n) => n + 1);
+  }, []);
+  const signOut = useCallback((expired: boolean) => {
+    clearStoredToken();
+    clearPanelQueryCache();
+    setIssuedKey(undefined);
+    setExpired(expired);
+    setError(false);
+    setSession(null);
+    notify("");
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = theme;
-    window.localStorage.setItem("dataocean-theme", theme);
+    localStorage.setItem("dataocean-theme", theme);
   }, [theme]);
 
   useEffect(() => {
-    setQueryCatalog({ dataSources: appData.dataSources, metrics: appData.metrics });
-  }, [appData.dataSources, appData.metrics]);
+    const navigate = () => {
+      setRoute(readRoute());
+      window.scrollTo(0, 0);
+    };
+    const handleExpired = () => signOut(true);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === "dataocean-session-token" || !event.key) window.location.reload();
+    };
+    window.addEventListener("hashchange", navigate);
+    window.addEventListener("dataocean:expired", handleExpired);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener("hashchange", navigate);
+      window.removeEventListener("dataocean:expired", handleExpired);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, [signOut]);
 
   useEffect(() => {
-    let cancelled = false;
-    const token = getStoredToken();
+    if (!notice) return;
+    const id = setTimeout(() => notify(""), 3600);
+    return () => clearTimeout(id);
+  }, [notice]);
 
+  useEffect(() => {
+    const token = getStoredToken();
     if (!token) {
-      setAuthUser(null);
+      setSession(null);
       return;
     }
-
-    async function restoreSession() {
+    let active = true;
+    const timer = setTimeout(async () => {
       try {
-        const [{ user }, state] = await Promise.all([apiClient.me(), apiClient.getState()]);
-        if (!cancelled) {
-          setAppError("");
-          setAuthUser(user);
-          setAppData(state);
-          setActiveRange(state.dashboard.defaultTimeRange);
-          setSelectedPanelId(state.dashboard.panels[4]?.id ?? state.dashboard.panels[0]?.id);
+        const [{ user }, data] = await Promise.all([apiClient.me(), apiClient.getState()]);
+        if (active && token === getStoredToken()) {
+          setSession({ data, user });
+          void refreshCurrencySettings().catch(() =>
+            notify(l("汇率加载失败，保留原币种", "Couldn’t load rates. Showing original currencies.")),
+          );
         }
-      } catch (error) {
-        if (cancelled) return;
-        if (error instanceof ApiError && error.status === 401) {
-          clearStoredToken();
-          clearWorkspacePageCaches();
-          setAuthUser(null);
-        } else {
-          setAppError(error instanceof Error ? error.message : t("app.restoreFailed"));
-        }
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) signOut(true);
+        else setError("boot");
+      }
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [attempt, refreshCurrencySettings, signOut]);
+
+  function authenticated(response: AuthResponse) {
+    setStoredToken(response.token);
+    clearPanelQueryCache();
+    setIssuedKey(response.apiKey);
+    if (response.apiKey) location.hash = href("account");
+    setExpired(false);
+    setSession(undefined);
+    setAttempt((n) => n + 1);
+  }
+
+  async function reload() {
+    const token = getStoredToken();
+    // A write has already succeeded. If the snapshot read fails, retry only
+    // that read, never present the original form for resubmission.
+    try {
+      const data = await apiClient.getState();
+      if (token && token === getStoredToken()) setSession((current) => current && { ...current, data });
+    } catch {
+      if (token && token === getStoredToken()) {
+        setError("saved");
+        setSession(undefined);
       }
     }
-
-    void restoreSession();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [restoreAttempt]);
-
-  useEffect(() => {
-    const dashboardChanged = previousDashboardIdRef.current !== activeDashboard.id;
-    if (!activeDashboard.panels.some((panel) => panel.id === selectedPanelId)) {
-      setSelectedPanelId(activeDashboard.panels[0]?.id);
-    }
-    if (dashboardChanged) {
-      setActiveRange(activeDashboard.defaultTimeRange);
-      previousDashboardIdRef.current = activeDashboard.id;
-    }
-  }, [activeDashboard, selectedPanelId]);
-
-  useEffect(() => {
-    if (authUser?.role !== "admin" && adminSections.includes(activeSection)) {
-      setActiveSection("command");
-    }
-  }, [activeSection, authUser]);
-
-  useEffect(() => {
-    if (authUser) {
-      refreshCurrencySettings().catch(() => {
-        // Currency settings are display-only; keep local fallback rates if the API is unavailable.
-      });
-    }
-  }, [authUser, refreshCurrencySettings]);
-
-  function restoreWorkspace() {
-    setAppError("");
-    setAuthUser(undefined);
-    setRestoreAttempt((attempt) => attempt + 1);
   }
 
-  function handleAuthenticated(response: AuthResponse) {
-    clearWorkspacePageCaches();
-    setStoredToken(response.token);
-    setIssuedApiKey(response.apiKey);
-    // Mount panels only after the saved dashboard has loaded.
-    restoreWorkspace();
+  function logout() {
+    void apiClient.logout().catch(() => {});
+    signOut(false);
+    location.hash = href("overview");
   }
 
-  async function handleLogout() {
-    try {
-      await apiClient.logout();
-    } catch {
-      // Local logout should still clear the browser session if the API call fails.
-    }
-    clearWorkspacePageCaches();
-    clearStoredToken();
-    setAuthUser(null);
-    setIssuedApiKey(undefined);
-  }
-
-  async function handleRotateApiKey() {
-    try {
-      const result = await apiClient.rotateApiKey();
-      setAuthUser(result.user);
-      setIssuedApiKey(result.apiKey);
-      setAppError("");
-    } catch (error) {
-      setAppError(error instanceof Error ? error.message : t("settings.rotateFailed"));
-    }
-  }
-
-  function toggleTheme() {
-    setTheme((value) => (value === "light" ? "dark" : "light"));
-  }
-
-  if (authUser === undefined) {
+  if (session === undefined)
     return (
-      <main className="do-auth-shell">
-        <section className="do-auth-panel">
-          <div className="do-auth-brand">
-            <span className="mt-brand-mark" aria-hidden="true" />
-            <div>
-              <h1>DataOcean</h1>
-              <p>{t(appError ? "app.restoreFailed" : "app.restoringSession")}</p>
-            </div>
-          </div>
-          {appError ? (
-            <div className="do-auth-form">
-              <div className="do-auth-error" role="alert">{appError}</div>
-              <button type="button" className="mt-button" onClick={restoreWorkspace}>{t("common.refresh")}</button>
-            </div>
-          ) : null}
-        </section>
+      <main className="restore">
+        <Brand />
+        {error ? (
+          <>
+            <Empty
+              title={
+                error === "saved"
+                  ? l("已保存，未能刷新工作区", "Saved, but the workspace could not refresh")
+                  : l("暂时无法打开工作区", "Workspace unavailable")
+              }
+              retry={() => {
+                setError(false);
+                setAttempt((n) => n + 1);
+              }}
+            />
+            <button className="link" onClick={logout}>
+              {l("返回登录", "Return to sign in")}
+            </button>
+          </>
+        ) : (
+          <Busy />
+        )}
       </main>
     );
-  }
-
-  if (authUser === null) {
-    return <LoginPage theme={theme} onThemeChange={toggleTheme} onAuthenticated={handleAuthenticated} />;
-  }
-
-  const isAdmin = authUser.role === "admin";
-  const isDashboardSection = activeSection === "command" || activeSection === "dashboards";
-  const currentTitle = isDashboardSection ? tx(activeDashboard.name) : t(`section.${activeSection}`);
-  const inspectorPanel = isDashboardSection ? selectedPanel : undefined;
+  if (!session)
+    return (
+      <LoginPage
+        theme={theme}
+        toggle={() => changeTheme(theme === "light" ? "dark" : "light")}
+        authenticated={authenticated}
+        expired={expired}
+      />
+    );
 
   return (
-    <div className="mt-app do-app" data-inspector-open={inspectorOpen}>
-      <aside className="mt-sidebar do-sidebar">
-        <button className="do-brand-button" onClick={() => setActiveSection("command")} type="button">
-          <span className="mt-brand-mark" aria-hidden="true" />
-          <span>DataOcean</span>
-        </button>
-
-        <nav className="mt-nav" aria-label="Primary">
-          {sections.map((section) => (
-            <button
-              className="mt-nav-item do-nav-button"
-              data-active={activeSection === section}
-              key={section}
-              onClick={() => setActiveSection(section)}
-              type="button"
-            >
-              <span className="mt-dot" />
-              <span>{t(`section.${section}`)}</span>
-            </button>
-          ))}
-        </nav>
-
-        {isAdmin ? (
-          <nav className="mt-nav do-admin-nav" aria-label="Admin">
-            <div className="do-nav-heading">{t("nav.admin")}</div>
-            {adminSections.map((section) => (
-              <button
-                className="mt-nav-item do-nav-button"
-                data-active={activeSection === section}
-                key={section}
-                onClick={() => setActiveSection(section)}
-                type="button"
-              >
-                <span className="mt-dot" />
-                <span>{t(`section.${section}`)}</span>
-              </button>
-            ))}
-          </nav>
-        ) : null}
-
-        <div className="do-sidebar-card">
-          <div className="do-sidebar-card-label">{t("sidebar.connected")}</div>
-          <div className="do-sidebar-card-value">{t("sidebar.sources", { count: appData.dataSources.length })}</div>
-          <div className="do-sidebar-card-meta">{t("sidebar.workspace", { role: te("role", authUser.role) })}</div>
-        </div>
-      </aside>
-
-      <main className="mt-main">
-        <header className="mt-topbar do-topbar">
-          <div>
-            <div className="do-live-line">
-              <span className="do-live-pill">{t("common.live")}</span>
-              <span>{appError || t("app.universalTerminal")}</span>
-            </div>
-            <h1 className="do-page-title">{currentTitle}</h1>
-            <p className="mt-card-subtitle">
-              {t("app.subtitle")}
-            </p>
-          </div>
-
-          <div className="mt-toolbar">
-            <button className="mt-button" onClick={toggleTheme} type="button">
-              {theme === "light" ? t("common.darkMode") : t("common.lightMode")}
-            </button>
-            <button className="mt-button" onClick={toggleLocale} type="button">
-              {t("app.language")}
-            </button>
-            <div className="mt-segmented" role="group" aria-label={t("app.currency")}>
-              {supportedDisplayCurrencies.map((currency) => (
-                <button
-                  className="mt-segment"
-                  data-active={displayCurrency === currency}
-                  key={currency}
-                  onClick={() => setDisplayCurrency(currency)}
-                  type="button"
-                >
-                  {currency}
-                </button>
-              ))}
-            </div>
-            <div className="mt-segmented" role="group" aria-label={t("dashboard.timeRange")}>
-              {timeRanges.map((range) => (
-                <button
-                  className="mt-segment"
-                  data-active={activeRange === range.value}
-                  key={range.value}
-                  onClick={() => setActiveRange(range.value)}
-                  type="button"
-                >
-                  {range.label}
-                </button>
-              ))}
-            </div>
-            {isAdmin ? (
-              <button className="mt-button" data-variant="primary" type="button">
-                {t("app.newPanel")}
-              </button>
-            ) : null}
-            <button className="mt-button do-inspector-toggle" onClick={() => setInspectorOpen((value) => !value)} type="button">
-              {inspectorOpen ? t("app.hideContext") : t("app.context")}
-            </button>
-          </div>
-        </header>
-
-        {isDashboardSection ? (
-          <DashboardPage
-            activeRange={activeRange}
-            dashboard={activeDashboard}
-            dataSources={appData.dataSources}
-            metrics={appData.metrics}
-            onSelectPanel={setSelectedPanelId}
-            selectedPanelId={selectedPanelId}
-            theme={theme}
-          />
-        ) : null}
-        {activeSection === "datasources" ? (
-          <DataSourcesPage
-            dashboards={dashboards}
-            dataSources={appData.dataSources}
-            metrics={appData.metrics}
-            theme={theme}
-          />
-        ) : null}
-        {activeSection === "metrics" ? <MetricsPage metrics={appData.metrics} dataSources={appData.dataSources} /> : null}
-        {activeSection === "alerts" ? <AlertsPage alerts={appData.alerts} /> : null}
-        {activeSection === "templates" ? <TemplatesPage templates={appData.templates} /> : null}
-        {activeSection === "admin-users" && isAdmin ? <AdminUsersPage currentUser={authUser} /> : null}
-        {activeSection === "settings" ? (
-          <SettingsPage
-            issuedApiKey={issuedApiKey}
-            onLogout={() => void handleLogout()}
-            onRotateApiKey={() => void handleRotateApiKey()}
-            user={authUser}
-          />
-        ) : null}
+    <Workspace.Provider
+      value={{
+        ...session,
+        route,
+        admin: session.user.role === "admin",
+        issuedKey,
+        setIssuedKey,
+        reload,
+        logout,
+        notify,
+        refresh,
+        revision,
+        theme,
+        changeTheme,
+        updateUser: (user) => setSession((s) => (s && s.user.id === user.id ? { ...s, user } : s)),
+      }}
+    >
+      <Navigation />
+      <main className="wrap page" id="workspace" tabIndex={-1}>
+        <PageBoundary key={route.section + JSON.stringify(route.parts)} fallback={<Failure />}>
+          <Suspense fallback={<Busy />}>
+            <CurrentPage />
+          </Suspense>
+        </PageBoundary>
       </main>
-
-      {inspectorOpen ? (
-        <Inspector
-          activeSection={activeSection}
-          dataSources={appData.dataSources}
-          metrics={appData.metrics}
-          panel={inspectorPanel}
-        />
-      ) : null}
-    </div>
+      {notice && (
+        <div role="status" className="toast">
+          <Check />
+          {notice}
+        </div>
+      )}
+    </Workspace.Provider>
   );
 }
 
-function clearWorkspacePageCaches() {
-  clearPanelQueryCache();
-  clearManualRevenuePageCache();
+function Failure() {
+  const { l } = useI18n();
+  return <Empty title={l("此页面无法加载", "This page could not load")} retry={() => location.reload()} />;
 }
 
-function getDashboardForSection(section: AppSection, dashboards: typeof fallbackAppData.dashboards, fallback: typeof fallbackAppData.dashboard) {
-  const dashboardIds: Partial<Record<AppSection, string>> = {
-    command: "dashboard-command-center",
-    dashboards: "dashboard-command-center",
-  };
-  const dashboardId = dashboardIds[section];
-
-  if (!dashboardId) {
-    return fallback;
+class PageBoundary extends Component<{ children: ReactNode; fallback: ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
   }
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
 
-  return dashboards?.find((dashboardItem) => dashboardItem.id === dashboardId) ?? fallback;
+function CurrentPage() {
+  const { admin, route } = useWorkspace();
+  const { l } = useI18n();
+  switch (route.section) {
+    case "overview":
+      return <DashboardPage />;
+    case "ledger":
+      return <ManualRevenuePage />;
+    case "sources":
+      return <DataSourcesPage />;
+    case "metrics":
+      return <MetricsPage />;
+    case "alerts":
+      return <AlertsPage />;
+    case "templates":
+      return <TemplatesPage />;
+    case "account":
+      return <SettingsPage />;
+    case "users":
+      if (admin) return <AdminUsersPage />;
+      break;
+    case "acquisition":
+      if (admin) return <AcquisitionPage />;
+      break;
+  }
+  return (
+    <Empty title={l("页面不存在或无访问权限", "Page unavailable")}>
+      <a className="btn" href={href("overview")}>
+        {l("返回概览", "Back to overview")}
+      </a>
+    </Empty>
+  );
+}
+
+type LinkItem = { id: Section; label: string; icon: LucideIcon };
+function Navigation() {
+  const { user, route, admin, theme, changeTheme, logout, data } = useWorkspace();
+  const { l, tx, te } = useI18n();
+  const [menu, setMenu] = useState<"account" | "more" | "search" | "mobile" | null>(null);
+  const nav = useRef<HTMLElement>(null);
+  const close = () => setMenu(null);
+  const primary: LinkItem[] = [
+    { id: "overview", label: l("概览", "Overview"), icon: LayoutDashboard },
+    { id: "ledger", label: l("手动收入", "Ledger"), icon: Wallet },
+    { id: "sources", label: l("数据源", "Sources"), icon: Database },
+    { id: "metrics", label: l("指标库", "Metrics"), icon: Gauge },
+  ];
+  const extra: LinkItem[] = [
+    { id: "alerts", label: l("告警规则", "Alerts"), icon: Bell },
+    { id: "templates", label: l("看板模板", "Templates"), icon: Layers3 },
+  ];
+  if (admin) extra.unshift({ id: "acquisition", label: l("获客分析", "Acquisition"), icon: TrendingUp });
+  const account: LinkItem[] = [{ id: "account", label: l("账户设置", "Settings"), icon: Settings2 }];
+  if (admin) account.push({ id: "users", label: l("用户管理", "Users"), icon: Users });
+  const pages = [...primary, ...extra, ...account];
+  const active = pages.find((item) => item.id === route.section);
+  useEffect(() => {
+    document.title = (active?.label ?? "Workspace") + " · DataOcean";
+  }, [active?.label]);
+  useEffect(() => {
+    setMenu(null);
+  }, [route]);
+  useEffect(() => {
+    function outside(e: PointerEvent) {
+      if (!nav.current?.contains(e.target as Node)) setMenu(null);
+    }
+    function keys(e: KeyboardEvent) {
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) setMenu(null);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
+        e.preventDefault();
+        setMenu("search");
+      }
+    }
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", keys);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", keys);
+    };
+  }, []);
+  const itemLink = ({ id, label, icon: Glyph }: LinkItem) => (
+    <a key={id} href={href(id)} onClick={close} aria-current={route.section === id ? "page" : undefined}>
+      <Glyph />
+      {label}
+    </a>
+  );
+  const signOut = (
+    <button type="button" onClick={logout}>
+      <LogOut />
+      {l("退出登录", "Sign out")}
+    </button>
+  );
+  return (
+    <header className="masthead" ref={nav}>
+      <a
+        href="#workspace"
+        className="skip"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById("workspace")?.focus();
+          window.scrollTo(0, 0);
+        }}
+      >
+        {l("跳至内容", "Skip to content")}
+      </a>
+      <div className="wrap navrow">
+        <a href={href("overview")} onClick={close}>
+          <Brand />
+        </a>
+        <nav className="primary-nav" aria-label={l("工作区", "Workspace")}>
+          {primary.map(itemLink)}
+          <div className="anchor">
+            <button
+              className="more"
+              aria-expanded={menu === "more"}
+              data-selected={extra.some((i) => i.id === route.section)}
+              onClick={() => setMenu(menu === "more" ? null : "more")}
+            >
+              {extra.find((i) => i.id === route.section)?.label ?? l("更多", "More")}
+              <ChevronDown />
+            </button>
+            {menu === "more" && <div className="flyout left">{extra.map(itemLink)}</div>}
+          </div>
+        </nav>
+        <div className="nav-actions">
+          <IconButton label={l("搜索工作区 (⌘ K)", "Search workspace (⌘ K)")} onClick={() => setMenu("search")}>
+            <Search />
+          </IconButton>
+          <ThemeButton theme={theme} toggle={() => changeTheme(theme === "dark" ? "light" : "dark")} />
+          <Currency />
+          <div className="anchor account">
+            <button
+              className="avatar-button"
+              aria-label={l("账户菜单", "Account menu")}
+              aria-expanded={menu === "account"}
+              onClick={() => setMenu(menu === "account" ? null : "account")}
+            >
+              <Avatar name={user.name} />
+              <ChevronDown />
+            </button>
+            {menu === "account" && (
+              <div className="flyout">
+                <div className="identity">
+                  <strong>
+                    {user.name} · {te("role", user.role)}
+                  </strong>
+                  <small>{user.email}</small>
+                </div>
+                {account.map(itemLink)}
+                <LanguageButton />
+                {signOut}
+              </div>
+            )}
+          </div>
+          <IconButton
+            label={l("导航菜单", "Navigation menu")}
+            className="menu-trigger"
+            onClick={() => setMenu("mobile")}
+          >
+            <Menu />
+          </IconButton>
+        </div>
+      </div>
+      {menu === "mobile" && (
+        <Modal title={l("工作区", "Workspace")} close={close}>
+          <nav className="menu-list">
+            {pages.map(itemLink)}
+            <LanguageButton />
+            {signOut}
+          </nav>
+        </Modal>
+      )}
+      {menu === "search" && (
+        <SearchDialog
+          close={close}
+          items={[
+            ...pages.map((page) => ({
+              title: page.label,
+              icon: page.icon,
+              url: href(page.id),
+              tag: l("页面", "Page"),
+            })),
+            ...(data.dashboards ?? []).map((d) => ({
+              title: tx(d.name),
+              icon: MonitorCog,
+              url: href("overview", d.id),
+              tag: l("看板", "Dashboard"),
+            })),
+            ...data.dataSources.map((s) => ({
+              title: tx(s.name),
+              icon: Database,
+              url: href("sources", s.id),
+              tag: l("数据源", "Source"),
+            })),
+            ...data.metrics.map((m) => ({
+              title: tx(m.name),
+              icon: BookOpenText,
+              url: href("metrics", m.id),
+              tag: m.key,
+            })),
+            ...(admin
+              ? []
+              : [{ title: user.name, icon: CircleUserRound, url: href("account"), tag: l("账户", "Account") }]),
+          ]}
+        />
+      )}
+    </header>
+  );
+}
+
+function SearchDialog({
+  items,
+  close,
+}: {
+  items: { title: string; url: string; icon: LucideIcon; tag: string }[];
+  close: () => void;
+}) {
+  const { l } = useI18n();
+  const [term, setTerm] = useState("");
+  const matches = items.filter((item) =>
+    (item.title + item.tag + item.url).toLowerCase().includes(term.toLowerCase().trim()),
+  );
+  return (
+    <Modal title={l("搜索工作区", "Search workspace")} close={close}>
+      <input
+        data-autofocus
+        aria-label={l("搜索", "Search")}
+        placeholder={l("查找页面、看板、数据源或指标…", "Find a page, dashboard, source or metric…")}
+        value={term}
+        onChange={(e) => setTerm(e.target.value)}
+        onKeyDown={(e) => {
+          if (!e.nativeEvent.isComposing && e.key === "Enter" && matches.length) {
+            location.hash = matches[0].url;
+            close();
+          }
+        }}
+      />
+      <div className="menu-list search-results">
+        {matches.map(({ title, icon: Glyph, url, tag }) => (
+          <a href={url} key={url + tag} onClick={close}>
+            <Glyph />
+            <span>{title}</span>
+            <small>{tag}</small>
+            <ArrowUpRight />
+          </a>
+        ))}
+        {!matches.length && <Empty title={l("没有匹配结果", "No matches")} />}
+      </div>
+    </Modal>
+  );
 }

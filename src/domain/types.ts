@@ -1,15 +1,5 @@
 export type ThemeMode = "light" | "dark";
 
-export type AppSection =
-  | "command"
-  | "dashboards"
-  | "datasources"
-  | "metrics"
-  | "alerts"
-  | "templates"
-  | "admin-users"
-  | "settings";
-
 export type DataSourceKind =
   | "custom-api"
   | "postgres"
@@ -129,6 +119,7 @@ export interface PanelLayout {
 
 export interface Dashboard {
   id: string;
+  originDashboardId?: string;
   name: string;
   description: string;
   dataSourceId?: string;
@@ -180,12 +171,6 @@ export interface DashboardTemplate {
   category: "Revenue" | "DevOps" | "SaaS" | "AI" | "Ecommerce";
   description: string;
   panels: number;
-}
-
-export interface ConnectorTestResult {
-  ok: boolean;
-  latencyMs: number;
-  message: string;
 }
 
 export interface AppData {

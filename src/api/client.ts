@@ -4,6 +4,8 @@ import type {
   AppData,
   AuthUser,
   ChartSpec,
+  AlertRule,
+  Dashboard,
   ManualRevenueEntry,
   QueryResult,
 } from "../domain/types";
@@ -39,7 +41,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
+  const token = path === "/api/auth/login" || path === "/api/auth/register" ? null : getStoredToken();
   const headers = new Headers(options.headers);
 
   if (!headers.has("Content-Type") && options.body) {
@@ -49,9 +51,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const response = await fetch(path, {
-    ...options,
-    headers,
+  const query = !options.method || path === "/api/query/panel" || path === "/api/auth/login";
+  const signal =
+    options.signal ?? (query && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(30000) : undefined);
+  const response = await fetch(path, { ...options, headers, signal }).catch((error) => {
+    if (error instanceof Error && error.name === "TimeoutError") throw new ApiError(504, "Request timed out");
+    throw error;
   });
 
   if (!response.ok) {
@@ -61,6 +66,15 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       message = payload.error?.message ?? message;
     } catch {
       message = response.statusText || message;
+    }
+    if (
+      response.status === 401 &&
+      token &&
+      getStoredToken() === token &&
+      (path === "/api/auth/me" || message === "Invalid or expired credentials")
+    ) {
+      clearStoredToken();
+      window.dispatchEvent(new Event("dataocean:expired"));
     }
     throw new ApiError(response.status, message);
   }
@@ -153,6 +167,48 @@ export const apiClient = {
     });
   },
 
+  savePanel(dashboardId: string, panel: Omit<ChartSpec, "id">, id?: string) {
+    const url = `/api/dashboards/${encodeURIComponent(dashboardId)}/panels`;
+    return request<ChartSpec>(id ? `${url}/${encodeURIComponent(id)}` : url, {
+      method: id ? "PATCH" : "POST",
+      body: JSON.stringify(panel),
+    });
+  },
+
+  removePanel(dashboardId: string, id: string) {
+    return request<{ id: string }>(
+      `/api/dashboards/${encodeURIComponent(dashboardId)}/panels/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  createDashboard(input: Omit<Dashboard, "id">) {
+    return request<Dashboard>("/api/dashboards", { method: "POST", body: JSON.stringify(input) });
+  },
+
+  removeDashboard(id: string) {
+    return request<{ id: string }>(`/api/dashboards/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  saveAlert(input: Partial<AlertRule>, id?: string) {
+    return request<AlertRule>(id ? `/api/alerts/${encodeURIComponent(id)}` : "/api/alerts", {
+      method: id ? "PATCH" : "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteAlert(id: string) {
+    return request<{ id: string }>(`/api/alerts/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  health() {
+    return request<{ ok: boolean }>("/api/health");
+  },
+
+  syncYizhifu() {
+    return request<{ ok: boolean; syncedOrders: number }>("/api/connectors/yizhifu/sync", { method: "POST" });
+  },
+
   async getZhupayStatus() {
     return request<{
       configured: boolean;
@@ -183,6 +239,7 @@ export const apiClient = {
     return request<{
       configured: boolean;
       webhookConfigured: boolean;
+      scheduler?: { enabled: boolean; lastError: string | null };
       apiKeyConfigured: boolean;
       mode: string;
       currency: string;
@@ -219,6 +276,7 @@ export const apiClient = {
       todayProfit?: number;
       requestCount?: number;
       channelCount?: number;
+      lastFetchedAt?: string | null;
       lastError?: string | null;
     }>("/api/connectors/sub2api/status");
   },
@@ -228,6 +286,7 @@ export const apiClient = {
       configured: boolean;
       baseUrl: string;
       syncLimit: number;
+      scheduler?: { enabled: boolean; lastError: string | null };
       userCount: number;
       activeUserCount: number;
       disabledUserCount: number;
@@ -273,10 +332,13 @@ export const apiClient = {
       receivedAt: string;
     }>,
   ) {
-    return request<{ entry: ManualRevenueEntry }>(`/api/connectors/manual-revenue/entries/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify(input),
-    });
+    return request<{ entry: ManualRevenueEntry }>(
+      `/api/connectors/manual-revenue/entries/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+    );
   },
 
   async deleteManualRevenueEntry(id: string) {

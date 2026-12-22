@@ -1,339 +1,325 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
+import { ArrowUpRight, FileChartColumn, Info, RefreshCw, UsersRound } from "lucide-react";
 import { apiClient } from "../api/client";
-import type { AcquisitionSummaryResponse, AnalyticsProjectSummary, AnalyticsStatusResponse } from "../domain/types";
+import type { AcquisitionSummaryResponse, AnalyticsProjectSummary } from "../domain/types";
+import { dateLabel, formatMetricValue } from "../lib/format";
 import { useI18n } from "../lib/i18n";
+import { plotColors } from "../lib/panels";
+import { href, useResource, useWorkspace } from "../lib/workspace";
+import { Busy, Empty, Heading, IconButton, Modal, Select } from "../ui/common";
+import { Plot } from "../ui/Plot";
+import "../styles/workspace.css";
+import "../styles/panels.css";
 
-type LoadState =
-  | { status: "loading" }
-  | { status: "ready"; analytics: AnalyticsStatusResponse; acquisition: AcquisitionSummaryResponse }
-  | { status: "error"; message: string };
-
-type AcquisitionViewProps = {
-  projectId?: string;
-};
-
-const rangeOptions = [
-  { id: "7d", days: 7, label: "7D" },
-  { id: "30d", days: 30, label: "30D" },
-  { id: "90d", days: 90, label: "90D" },
-] as const;
-
-type RangeId = (typeof rangeOptions)[number]["id"];
-
-export function AcquisitionView({ projectId }: AcquisitionViewProps = {}) {
-  const { t } = useI18n();
-  const [rangeId, setRangeId] = useState<RangeId>("30d");
-  const [state, setState] = useState<LoadState>({ status: "loading" });
-
-  const selectedRange = rangeOptions.find((item) => item.id === rangeId) ?? rangeOptions[1];
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
-      setState({ status: "loading" });
-      try {
-        const to = new Date();
-        const from = new Date(to.getTime() - selectedRange.days * 24 * 60 * 60 * 1000);
-        const analytics = await apiClient.getAnalyticsStatus();
-        const effectiveProjectId = projectId ?? analytics.defaultProjectId;
-        const acquisition = await apiClient.getAcquisitionSummary({
-          projectId: effectiveProjectId,
-          from: from.toISOString(),
-          to: to.toISOString(),
-          limit: 20,
-        });
-        if (!cancelled) {
-          setState({ status: "ready", analytics, acquisition });
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setState({
-            status: "error",
-            message: error instanceof Error ? error.message : t("acquisition.loadError"),
-          });
-        }
-      }
-    }
-
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, selectedRange.days, t]);
-
-  if (state.status === "loading") {
-    return (
-      <section className="mt-grid">
-        <article className="mt-card mt-span-12 do-empty-state">
-          <h2>{t("acquisition.loadingTitle")}</h2>
-          <p>{t("acquisition.loadingText")}</p>
-        </article>
-      </section>
-    );
-  }
-
-  if (state.status === "error") {
-    return (
-      <section className="mt-grid">
-        <article className="mt-card mt-span-12 do-empty-state">
-          <h2>{t("common.error")}</h2>
-          <p>{state.message}</p>
-        </article>
-      </section>
-    );
-  }
-
-  const { analytics, acquisition } = state;
-  const project = analytics.projects.find((item) => item.id === acquisition.project.id);
-
-  return (
-    <section className="mt-grid">
-      <article className="mt-card mt-span-12">
-        <div className="mt-card-header">
-          <div>
-            <h2 className="mt-card-title">{t("acquisition.title")}</h2>
-            <p className="mt-card-subtitle">{t("acquisition.subtitle")}</p>
-          </div>
-          <div className="mt-segmented" role="group" aria-label={t("dashboard.timeRange")}>
-            {rangeOptions.map((range) => (
-              <button
-                className="mt-segment"
-                data-active={rangeId === range.id}
-                key={range.id}
-                onClick={() => setRangeId(range.id)}
-                type="button"
-              >
-                {range.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="mt-card-body do-acquisition-project">
-          <ProjectHealth project={project} />
-        </div>
-      </article>
-
-      <KpiCard label={t("acquisition.kpi.visitors")} value={formatInteger(acquisition.kpis.visitors)} />
-      <KpiCard label={t("acquisition.kpi.landingViews")} value={formatInteger(acquisition.kpis.landingViews)} />
-      <KpiCard label={t("acquisition.kpi.signupStarted")} value={formatInteger(acquisition.kpis.signupStarted)} />
-      <KpiCard label={t("acquisition.kpi.signups")} value={formatInteger(acquisition.kpis.signups)} />
-      <KpiCard label={t("acquisition.kpi.conversion")} value={formatPercent(acquisition.kpis.conversionRate)} />
-      <KpiCard label={t("acquisition.kpi.sessions")} value={formatInteger(acquisition.kpis.sessions)} />
-
-      <article className="mt-card mt-span-6">
-        <div className="mt-card-header">
-          <div>
-            <h2 className="mt-card-title">{t("acquisition.sources")}</h2>
-            <p className="mt-card-subtitle">{t("acquisition.sourcesSubtitle")}</p>
-          </div>
-        </div>
-        <div className="mt-card-body">
-          {acquisition.sources.length > 0 ? (
-            <div className="do-table-scroll">
-              <table className="mt-table">
-                <thead>
-                  <tr>
-                    <th>{t("acquisition.source")}</th>
-                    <th>{t("acquisition.landing")}</th>
-                    <th>{t("acquisition.started")}</th>
-                    <th>{t("acquisition.signups")}</th>
-                    <th>{t("acquisition.conversion")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {acquisition.sources.map((source) => (
-                    <tr key={source.source}>
-                      <td>
-                        <strong>{source.source}</strong>
-                      </td>
-                      <td>{formatInteger(source.landingViews)}</td>
-                      <td>{formatInteger(source.signupStarted)}</td>
-                      <td>{formatInteger(source.signups)}</td>
-                      <td>{formatPercent(source.conversionRate)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="do-empty-state do-table-empty">
-              <h2>{t("acquisition.emptyTitle")}</h2>
-              <p>{t("acquisition.emptyText")}</p>
-            </div>
-          )}
-        </div>
-      </article>
-
-      <article className="mt-card mt-span-6">
-        <div className="mt-card-header">
-          <div>
-            <h2 className="mt-card-title">{t("acquisition.trend")}</h2>
-            <p className="mt-card-subtitle">{t("acquisition.trendSubtitle")}</p>
-          </div>
-        </div>
-        <div className="mt-card-body">
-          <AcquisitionBars data={acquisition.series} />
-        </div>
-      </article>
-
-      <article className="mt-card mt-span-12">
-        <div className="mt-card-header">
-          <div>
-            <h2 className="mt-card-title">{t("acquisition.recentEvents")}</h2>
-            <p className="mt-card-subtitle">{t("acquisition.recentEventsSubtitle")}</p>
-          </div>
-        </div>
-        <div className="mt-card-body">
-          {acquisition.recentEvents.length > 0 ? (
-            <div className="do-table-scroll">
-              <table className="mt-table">
-                <thead>
-                  <tr>
-                    <th>{t("acquisition.event")}</th>
-                    <th>{t("acquisition.source")}</th>
-                    <th>{t("acquisition.path")}</th>
-                    <th>{t("acquisition.actor")}</th>
-                    <th>{t("acquisition.time")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {acquisition.recentEvents.map((event) => (
-                    <tr key={event.eventId}>
-                      <td>
-                        <strong>{event.name}</strong>
-                        <div className="do-table-subtext">{event.eventId}</div>
-                      </td>
-                      <td>{event.source}</td>
-                      <td>{event.path ?? "-"}</td>
-                      <td>{event.userId ?? event.anonymousId ?? "-"}</td>
-                      <td>{formatTime(event.occurredAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="do-empty-state do-table-empty">
-              <h2>{t("acquisition.emptyTitle")}</h2>
-              <p>{t("acquisition.emptyText")}</p>
-            </div>
-          )}
-        </div>
-      </article>
-    </section>
-  );
-}
-
-export function AcquisitionPage() {
-  return <AcquisitionView />;
-}
-
-function ProjectHealth({ project }: { project?: AnalyticsProjectSummary }) {
-  const { t } = useI18n();
-  if (!project) {
-    return <span className="do-muted">{t("acquisition.noProject")}</span>;
-  }
-  const publicKey = project.keys.find((key) => key.scope === "public");
-  const serverKey = project.keys.find((key) => key.scope === "server");
+export default function AcquisitionPage() {
+  const { l } = useI18n();
+  const { route } = useWorkspace();
+  const status = useResource(apiClient.getAnalyticsStatus);
+  const projects = status.value?.projects ?? [];
+  const project = projects.find((p) => p.id === (route.parts[0] || status.value?.defaultProjectId)) ?? projects[0];
+  const [details, setDetails] = useState(false);
+  const [days, pickDays] = useState(30);
+  const [revision, setRevision] = useState(0);
   return (
     <>
-      <div className="do-query-chip">
-        <span className="do-query-label">{t("acquisition.project")}</span>
-        <strong>{project.name}</strong>
-      </div>
-      <div className="do-query-chip">
-        <span className="do-query-label">{t("acquisition.events")}</span>
-        <strong>{formatInteger(project.eventCount)}</strong>
-      </div>
-      <div className="do-query-chip">
-        <span className="do-query-label">{t("acquisition.publicKey")}</span>
-        <strong>{publicKey?.prefix ?? "-"}</strong>
-      </div>
-      <div className="do-query-chip">
-        <span className="do-query-label">{t("acquisition.serverKey")}</span>
-        <strong>{serverKey?.prefix ?? "-"}</strong>
-      </div>
-      <div className="do-query-chip">
-        <span className="do-query-label">{t("acquisition.lastEvent")}</span>
-        <strong>{formatTime(project.lastEventAt)}</strong>
-      </div>
+      <Heading
+        title={l("获客分析", "Acquisition")}
+        detail={
+          project && (
+            <>
+              <button className="inline link" onClick={() => setDetails(true)}>
+                {project.name} <Info />
+              </button>
+              · {project.eventCount} {l("条历史事件", "lifetime events")}
+            </>
+          )
+        }
+        actions={
+          project && (
+            <>
+              {projects.length > 1 && (
+                <Select
+                  value={project.id}
+                  label={l("项目", "Project")}
+                  change={(id) => {
+                    location.hash = href("acquisition", id);
+                  }}
+                  items={projects.map((p) => ({ value: p.id, label: p.name }))}
+                />
+              )}
+              <div className="switch">
+                {[7, 30, 90].map((n) => (
+                  <button key={n} aria-pressed={days === n} onClick={() => pickDays(n)}>
+                    {n}
+                    {l(" 天", "D")}
+                  </button>
+                ))}
+              </div>
+              <IconButton
+                className="outline"
+                label={l("刷新数据", "Refresh data")}
+                disabled={status.loading}
+                onClick={() => {
+                  status.reload();
+                  setRevision((n) => n + 1);
+                }}
+              >
+                <RefreshCw className={status.loading ? "spin" : ""} />
+              </IconButton>
+            </>
+          )
+        }
+      />
+      {status.error ? (
+        <Empty note={status.error} retry={status.reload} />
+      ) : !status.value ? (
+        <Busy />
+      ) : project ? (
+        <Analytics project={project} days={days} revision={revision} />
+      ) : (
+        <Empty icon={FileChartColumn} title={l("尚无分析项目", "No analytics projects")} />
+      )}
+      {details && project && <ProjectDetails project={project} close={() => setDetails(false)} />}
     </>
   );
 }
 
-function KpiCard({ label, value }: { label: string; value: string }) {
+function ProjectDetails({ project, close }: { project: AnalyticsProjectSummary; close: () => void }) {
+  const { l, intlLocale } = useI18n();
   return (
-    <article className="mt-card mt-span-4 do-acquisition-kpi">
-      <div className="mt-kpi-label">{label}</div>
-      <div className="mt-kpi-value">{value}</div>
-    </article>
+    <Modal title={project.name} close={close}>
+      <dl className="facts">
+        <div>
+          <dt>{l("项目 ID", "Project ID")}</dt>
+          <dd>
+            <code>{project.id}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>{l("最近事件", "Last event")}</dt>
+          <dd>{dateLabel(project.lastEventAt, intlLocale)}</dd>
+        </div>
+        <div>
+          <dt>{l("创建时间", "Created")}</dt>
+          <dd>{dateLabel(project.createdAt, intlLocale)}</dd>
+        </div>
+        {project.keys.map((k) => (
+          <div key={k.prefix}>
+            <dt>{k.scope === "public" ? l("公开密钥", "Public key") : l("服务端密钥", "Server key")}</dt>
+            <dd>
+              <code>{k.prefix}••••</code>
+              <br />
+              <small>
+                {l("上次使用", "Last used")} · {dateLabel(k.lastUsedAt, intlLocale)}
+              </small>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </Modal>
   );
 }
 
-function AcquisitionBars({ data }: { data: AcquisitionSummaryResponse["series"] }) {
-  const { t } = useI18n();
-  const maxValue = useMemo(
-    () => Math.max(1, ...data.map((point) => Math.max(point.landingViews, point.signupStarted, point.signups))),
-    [data],
-  );
+function Analytics({
+  project,
+  days,
+  revision,
+}: {
+  project: AnalyticsProjectSummary;
+  days: number;
+  revision: number;
+}) {
+  const query = useResource(() => {
+    const to = new Date();
+    const from = new Date(to.getTime() - days * 86400000);
+    return apiClient.getAcquisitionSummary({
+      projectId: project.id,
+      from: from.toISOString(),
+      to: to.toISOString(),
+      limit: 30,
+    });
+  }, [project.id, days, revision].join(":"));
+  if (query.error) return <Empty note={query.error} retry={query.reload} />;
+  if (!query.value) return <Busy />;
+  return <Report data={query.value} />;
+}
 
-  if (data.length === 0) {
-    return (
-      <div className="do-empty-state do-table-empty">
-        <h2>{t("acquisition.emptyTitle")}</h2>
-        <p>{t("acquisition.emptyText")}</p>
-      </div>
-    );
-  }
-
+function Report({ data }: { data: AcquisitionSummaryResponse }) {
+  const { l, intlLocale } = useI18n();
+  const [metric, setMetric] = useState("");
+  const { kpis, sources, series, recentEvents } = data;
+  const labels = [
+    { key: "landingViews", label: l("落地页浏览", "Landing views") },
+    { key: "signupStarted", label: l("开始注册", "Signup starts") },
+    { key: "signups", label: l("注册成功", "Signups") },
+  ] as const;
+  const lines = labels.map(({ key, label }, i) => ({
+    name: label,
+    key,
+    color: plotColors[i],
+    points: series.map((row) => ({ time: new Date(row.ts).getTime() / 1000, value: row[key] })),
+  }));
+  const num = (value: number) => value.toLocaleString(intlLocale);
+  const percent = (v: number | null) => (v == null ? "—" : formatMetricValue(v, "percent", undefined, intlLocale));
+  const chartTitle = l("每日转化趋势", "Daily conversion activity");
   return (
-    <div className="do-acquisition-bars">
-      {data.slice(-14).map((point) => (
-        <div className="do-acquisition-bar-row" key={point.ts}>
-          <div className="do-acquisition-bar-label">{formatShortDay(point.ts)}</div>
-          <div className="do-acquisition-bar-track" title={`${point.landingViews} / ${point.signups}`}>
-            <span style={{ width: `${Math.max(2, (point.landingViews / maxValue) * 100)}%` }} />
-            <strong style={{ width: `${Math.max(2, (point.signups / maxValue) * 100)}%` }} />
+    <div className="stack">
+      <div className="card stat-strip">
+        <div>
+          <span className="tint">
+            <UsersRound />
+          </span>
+          <div>
+            <small>{l("访客人数", "Visitors")}</small>
+            <strong className="number">{num(kpis.visitors)}</strong>
           </div>
-          <div className="do-acquisition-bar-value">{point.signups}</div>
         </div>
-      ))}
+        <div>
+          <span className="tint sky">
+            <FileChartColumn />
+          </span>
+          <div>
+            <small>{l("会话数", "Sessions")}</small>
+            <strong className="number">{num(kpis.sessions)}</strong>
+          </div>
+        </div>
+        <div>
+          <span className="tint gold">
+            <ArrowUpRight />
+          </span>
+          <div>
+            <small>{l("注册转化率", "Signup conversion")}</small>
+            <strong className="number">{percent(kpis.conversionRate)}</strong>
+          </div>
+        </div>
+      </div>
+      <div className="plot-row">
+        <section className="card pad activity">
+          <h2>{chartTitle}</h2>
+          <div className="plot-legend">
+            {lines.map((item) => (
+              <button
+                key={item.key}
+                aria-pressed={!metric || metric === item.key}
+                onClick={() => setMetric(metric === item.key ? "" : item.key)}
+              >
+                <i className="swatch" style={{ background: item.color }} />
+                {item.name}
+              </button>
+            ))}
+          </div>
+          <Plot title={chartTitle} series={lines.filter((item) => !metric || item.key === metric)} format={num} />
+        </section>
+        <section className="card pad funnel">
+          <h2>{l("注册漏斗", "Signup funnel")}</h2>
+          {labels.map(({ key, label }, i) => (
+            <div key={key}>
+              <div className="between">
+                <span>{label}</span>
+                <strong className="number">{num(kpis[key])}</strong>
+              </div>
+              <div className="meter">
+                <div
+                  style={{
+                    background: plotColors[i],
+                    width: (kpis[key] / Math.max(...labels.map((item) => kpis[item.key]), 1)) * 100 + "%",
+                  }}
+                />
+              </div>
+            </div>
+          ))}
+          <p className="small">
+            {l("转化率按注册成功数除以落地页浏览量计算。", "Conversion is signups divided by landing views.")}
+          </p>
+        </section>
+      </div>
+      <section className="card">
+        <header className="panel-head">
+          <h2>{l("来源表现", "Sources")}</h2>
+          <small>
+            {l("注册按首次触达归因 · 最多 30 个来源", "First-touch signup attribution · Up to 30 sources")}
+          </small>
+        </header>
+        {!sources.length ? (
+          <Empty />
+        ) : (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>{l("来源", "Source")}</th>
+                  {labels.map((item) => (
+                    <th key={item.key} className="num">
+                      {item.label}
+                    </th>
+                  ))}
+                  <th className="num">{l("转化率", "Conversion")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sources.map((row) => (
+                  <tr key={row.source}>
+                    <td>
+                      <strong>{row.source}</strong>
+                    </td>
+                    {labels.map(({ key }) => (
+                      <td className="num" key={key}>
+                        {num(row[key])}
+                      </td>
+                    ))}
+                    <td className="num">{percent(row.conversionRate)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+      <section className="card">
+        <header className="panel-head">
+          <h2>{l("最近事件", "Recent events")}</h2>
+          <small>
+            {l(
+              "按接收时间显示最近 20 条，不受时间筛选影响",
+              "Last 20 received, independent of the selected period",
+            )}
+          </small>
+        </header>
+        {!recentEvents.length ? (
+          <Empty />
+        ) : (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>{l("事件", "Event")}</th>
+                  <th>{l("来源", "Source")}</th>
+                  <th>{l("路径", "Path")}</th>
+                  <th>{l("用户 / 访客", "User / Visitor")}</th>
+                  <th>{l("发生时间", "Occurred")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recentEvents.map((event) => (
+                  <tr key={event.eventId}>
+                    <td>
+                      <span className="badge">{event.name}</span>
+                    </td>
+                    <td>{event.source}</td>
+                    <td>
+                      <span className="record-text">{event.path ?? "—"}</span>
+                    </td>
+                    <td>
+                      <code>{event.userId ?? event.anonymousId ?? "—"}</code>
+                    </td>
+                    <td>{dateLabel(event.occurredAt ?? event.receivedAt, intlLocale)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
-}
-
-function formatInteger(value: number) {
-  return new Intl.NumberFormat().format(value);
-}
-
-function formatPercent(value: number | null) {
-  if (value === null) {
-    return "-";
-  }
-  return `${(value * 100).toFixed(1)}%`;
-}
-
-function formatTime(value?: string | null) {
-  if (!value) {
-    return "-";
-  }
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) {
-    return "-";
-  }
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
-function formatShortDay(value: string) {
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) {
-    return "-";
-  }
-  return new Intl.DateTimeFormat(undefined, { month: "short", day: "2-digit" }).format(date);
 }

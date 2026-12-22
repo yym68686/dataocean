@@ -5,51 +5,26 @@ metrics, and real-time dashboards. It is designed for teams that need one place
 to monitor revenue, server health, service status, operational signals, and
 other API-driven data.
 
-The product direction is a modern financial-style dashboard: dense, clean,
-light-first, fast, and inspired by Polymarket/TradingView-style data surfaces.
+## Workspace
 
-## What It Solves
+The React workspace uses a top navigation bar and linkable views. Press
+`Cmd+K` or `Ctrl+K` to search pages, sources, dashboards and metric keys.
+Switch languages, themes and display currencies without losing the open view.
 
-Teams often keep important data across many systems:
+| View | What you can do |
+| --- | --- |
+| `#/overview` | Switch dashboards from the title, select a channel in the mix chart, compare periods, inspect panel definitions and export filtered entries. |
+| `#/ledger` | Record offline payments, edit your own entries and filter the latest 500 payments. Admins can manage all entries. |
+| `#/sources` | Inspect connector health, last updates, fields, metrics and linked dashboards. Admins can run a supported sync. |
+| `#/metrics` | Search definitions and preview server results. Admins can add metrics to dashboards. |
+| `#/templates` | View existing dashboards. Admins can create independent copies that share their data sources. |
+| `#/alerts` | Run a saved threshold check on demand. Admins can manage rules. No notification worker runs in the background. |
+| `#/account` | Manage display preferences and personal API keys. |
+| `#/users`, `#/acquisition` | Admins can manage users and review traffic, attribution and signups. |
 
-- revenue in Stripe, Shopify, or databases
-- infrastructure metrics in Prometheus or cloud providers
-- service status in custom APIs, Sentry, logs, or StatusPage
-- product metrics in analytics tools or internal tables
-- operational data in spreadsheets, CRMs, and support systems
-
-DataOcean provides a unified layer for:
-
-- connecting custom data sources
-- defining reusable semantic metrics
-- saving dashboard panels as JSON ChartSpecs
-- rendering live KPI, chart, table, and status panels
-- building a reusable market-style command center
-
-## Current MVP
-
-This repo contains a runnable React/Vite UI served by a Node API. The API uses
-PostgreSQL for accounts, sessions, API keys, audit logs, and persisted dashboard
-state.
-
-Implemented:
-
-- DataSource, Metric, ChartSpec, Dashboard, QueryResult domain models
-- email/password login without verification codes
-- first registered user automatically becomes an admin
-- per-user API keys, with admin keys allowed to mutate platform state
-- PostgreSQL-backed app state and audit logs
-- REST API for state, data sources, metrics, dashboards, panels, alerts, and templates
-- connector registry for API, Stripe, Prometheus, PostgreSQL, webhook, and CSV
-- no seeded business values; prepared panels stay empty/error until real credentials and sync are configured
-- Zhupay V2, Creem, and Sub2API connector shells for real revenue monitoring with signed callbacks, scheduled sync, local storage, or live admin API reads
-- query engine with short-lived caching and auto-refreshing panel queries
-- dashboard page with KPI, time-series, signal-list, status-card, and table panels
-- Data Sources, Metrics, Alerts, Templates, and Settings pages
-- right-side inspector that displays the selected panel's ChartSpec
-- light/dark mode
-- global time-range selector
-- local Market Terminal design system
+Authentication uses email and password. The first registered user becomes
+the administrator. PostgreSQL stores accounts, sessions, API keys, audit logs,
+workspace state and provider data. Business values come from server queries.
 
 ## Dashboard reliability
 
@@ -68,7 +43,7 @@ the dashboard flags partial results and retries the endpoint in the
 background on a refresh after 30 seconds. Manual sync bypasses the cache.
 Transaction and customer counts do not depend on Sub2API.
 
-Run `npm test` for unit tests. Set `TEST_DATABASE_URL` to a disposable
+Use Node.js 24 and run `npm test` for unit tests. Set `TEST_DATABASE_URL` to a disposable
 PostgreSQL database to include migration, revenue and login isolation tests.
 The integration test creates and removes its own schema.
 
@@ -101,7 +76,7 @@ Open:
 http://localhost:5173/
 ```
 
-The Vite-only server needs an API backend separately for login and state APIs.
+Vite proxies `/api` to the local backend on port 8080. Start the backend separately, or use the Compose stack above. Set `DATAOCEAN_PORT` to match a different local backend port.
 
 Build:
 
@@ -131,42 +106,17 @@ DATAOCEAN_PORT=3000 docker compose up --build
 
 ## Architecture
 
-```text
-Browser
-  -> React App
-  -> Dashboard / Sources / Metrics / Alerts / Templates
-  -> PanelRenderer
-      -> KPI Renderer
-      -> Lightweight Time Series Renderer
-      -> Signal List Renderer
-      -> Status Card Renderer
-      -> Table Renderer
-  -> ChartSpec JSON
-  -> Query Engine
-  -> Connector Registry
-      -> Custom API
-      -> Stripe
-      -> Prometheus
-      -> PostgreSQL
-      -> Webhook
-      -> CSV
+The browser reads `/api/state` and sends each saved ChartSpec to
+`/api/query/panel`. The query hook shares identical in-flight requests,
+refreshes on each panel's interval and keeps the previous result visible
+when a refresh fails. A failed panel can be retried in isolation.
 
-Node API
-  -> Auth / Sessions / API Keys
-  -> App State API
-  -> Resource CRUD API
-  -> Audit Logs
-  -> PostgreSQL
-```
-
-Core abstractions:
-
-- `DataSource`: where data comes from
-- `MetricDefinition`: semantic metric mapped from raw fields
-- `ChartSpec`: saved panel configuration
-- `QueryEngine`: executes panel queries through connector adapters
-- `PanelRenderer`: maps ChartSpec renderer types to UI components
-- `User`: account with role and API key scope
+The server resolves the selected metric and source, collects provider data
+and returns rows, units, timestamps and coverage warnings. The browser
+renders summaries, interactive SVG charts and tables from those results.
+The channel chart reuses the daily trend response. Its shares exclude the
+precomputed Total series. Missing conversions remain visible as unavailable
+amounts. The original payment currency is preserved in ledger and CSV views.
 
 ## API Surface
 
@@ -433,66 +383,15 @@ curl -X POST https://dataocean.fugue.pro/api/connectors/nl2pcb/sync \
   -d '{"limit":200}'
 ```
 
-## Directory Structure
+## Frontend structure
 
-```text
-src/
-  App.tsx
-  api/
-    client.ts
-  data/
-    seed.ts
-  domain/
-    constants.ts
-    types.ts
-  services/
-    connectors.ts
-    queryEngine.ts
-  hooks/
-    usePanelQuery.ts
-  components/
-    Inspector.tsx
-    panels/
-  pages/
-  styles/
-
-server/
-  index.js
-  database.js
-  store.js
-  security.js
-  defaultState.js
-
-design-system/
-  css/market-system.css
-  tokens/
-  charts/
-  spec/
-  preview/
-  research/
-```
-
-## Design System
-
-The local design system is `Market Terminal Design System`.
-
-Key files:
-
-- `design-system/css/market-system.css`
-- `design-system/tokens/market.tokens.json`
-- `design-system/tokens/market-tokens.ts`
-- `design-system/charts/lightweight-chart-theme.ts`
-- `design-system/spec/chart-spec.schema.json`
-
-Design rules:
-
-- light-first, with dark mode support
-- compact cards with 1px borders and 8px radius
-- restrained blue primary accent
-- green/red only for directional state
-- right-axis time-series charts
-- low shadow, no glassmorphism, no decorative gradients
-- do not expose raw default chart-library themes
+- `src/App.tsx` handles session restoration, page routing and global search.
+- `src/pages/` contains the screens, loaded on demand after sign-in.
+- `src/ui/` contains shared controls, panel editors, charts and responsive records.
+- `src/api/client.ts` and `src/hooks/usePanelQuery.ts` handle API access and panel refreshes.
+- `src/domain/types.ts` defines the API models. `src/lib/` holds formatting, translations, connector summaries and chart data transforms.
+- `src/styles/` contains the active light and dark styles. `public/` contains the coastal artwork and icon.
+- `server/defaultState.js` defines the initial workspace. The older `design-system/` directory is reference material and is outside the browser bundle.
 
 ## Next Steps
 
@@ -505,9 +404,3 @@ Recommended next implementation steps:
 5. Add webhook ingestion and realtime push.
 6. Add team access control.
 7. Add AI-assisted metric and dashboard generation.
-
-## Developer Context
-
-Read `AGENTS.md` before making architectural or UI changes. It captures the
-project direction, design constraints, current implementation state, and future
-development defaults.

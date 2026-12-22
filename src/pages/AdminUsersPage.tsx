@@ -1,179 +1,149 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
+import { RefreshCw, Trash2, UsersRound } from "lucide-react";
 import { apiClient } from "../api/client";
 import type { AuthUser } from "../domain/types";
-import { formatDateTime } from "../lib/format";
+import { dateLabel } from "../lib/format";
 import { useI18n } from "../lib/i18n";
+import { useResource, useWorkspace } from "../lib/workspace";
+import { Avatar, Busy, Confirm, Empty, Heading, IconButton, Pagination, SearchField, Select } from "../ui/common";
+import "../styles/workspace.css";
 
-type AdminUsersPageProps = {
-  currentUser: AuthUser;
-};
-
-export function AdminUsersPage({ currentUser }: AdminUsersPageProps) {
-  const { intlLocale, t, te } = useI18n();
-  const [users, setUsers] = useState<AuthUser[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-
-  const stats = useMemo(
-    () => ({
-      total: users.length,
-      admins: users.filter((user) => user.role === "admin").length,
-      members: users.filter((user) => user.role === "member").length,
-    }),
-    [users],
+export default function AdminUsersPage() {
+  const { user, notify } = useWorkspace();
+  const { l, te, intlLocale } = useI18n();
+  const resource = useResource(apiClient.listAdminUsers);
+  const [term, search] = useState("");
+  const [role, choose] = useState("");
+  const [picked, pick] = useState<AuthUser>();
+  const [page, setPage] = useState(0);
+  const users = resource.value?.users ?? [];
+  const admins = users.filter((u) => u.role === "admin").length;
+  const filtered = users.filter(
+    (item) =>
+      (!role || role === item.role) &&
+      [item.name, item.email].join(" ").toLowerCase().includes(term.trim().toLowerCase()),
   );
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadUsers() {
-      setLoading(true);
-      setError("");
-
-      try {
-        const result = await apiClient.listAdminUsers();
-        if (!cancelled) {
-          setUsers(result.users);
-        }
-      } catch (loadError) {
-        if (!cancelled) {
-          setError(loadError instanceof Error ? loadError.message : t("admin.users.loadError"));
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    }
-
-    void loadUsers();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  async function handleDeleteUser(user: AuthUser) {
-    if (user.id === currentUser.id) {
-      setError(t("admin.users.selfDeleteError"));
-      return;
-    }
-
-    const confirmed = window.confirm(t("admin.users.confirmDelete", { email: user.email }));
-    if (!confirmed) {
-      return;
-    }
-
-    setDeletingUserId(user.id);
-    setError("");
-    setMessage("");
-
-    try {
-      await apiClient.deleteAdminUser(user.id);
-      setUsers((items) => items.filter((item) => item.id !== user.id));
-      setMessage(t("admin.users.deleted", { email: user.email }));
-    } catch (deleteError) {
-      setError(deleteError instanceof Error ? deleteError.message : t("admin.users.deleteError"));
-    } finally {
-      setDeletingUserId(null);
-    }
-  }
-
+  const size = 15;
+  const active = Math.min(page, Math.max(0, Math.ceil(filtered.length / size) - 1));
   return (
-    <section className="mt-grid">
-      <article className="mt-card mt-span-12">
-        <div className="mt-card-header">
-          <div>
-            <h2 className="mt-card-title">{t("admin.users.title")}</h2>
-            <p className="mt-card-subtitle">{t("admin.users.subtitle")}</p>
-          </div>
-          <span className="mt-badge" data-intent="positive">
-            {te("role", "admin")}
-          </span>
-        </div>
-
-        <div className="do-admin-stats">
-          <div>
-            <span>{t("admin.users.total")}</span>
-            <strong>{stats.total}</strong>
-          </div>
-          <div>
-            <span>{t("admin.users.admins")}</span>
-            <strong>{stats.admins}</strong>
-          </div>
-          <div>
-            <span>{t("admin.users.members")}</span>
-            <strong>{stats.members}</strong>
-          </div>
-        </div>
-
-        {error ? <div className="do-auth-error do-admin-message">{error}</div> : null}
-        {message ? <div className="do-admin-success do-admin-message">{message}</div> : null}
-
-        {loading ? (
-          <div className="do-empty-state do-table-empty">
-            <h2>{t("admin.users.loadingTitle")}</h2>
-            <p>{t("admin.users.loadingText")}</p>
-          </div>
-        ) : users.length === 0 ? (
-          <div className="do-empty-state do-table-empty">
-            <h2>{t("admin.users.emptyTitle")}</h2>
-            <p>{t("admin.users.emptyText")}</p>
-          </div>
+    <>
+      <Heading
+        title={l("用户管理", "Workspace users")}
+        detail={
+          resource.value && (
+            <>
+              {users.length} {l("位用户", users.length === 1 ? "user" : "users")} · {admins}{" "}
+              {l("位管理员", admins === 1 ? "admin" : "admins")}
+            </>
+          )
+        }
+        actions={
+          <button className="btn" onClick={resource.reload} disabled={resource.loading}>
+            <RefreshCw />
+            {l("刷新列表", "Refresh users")}
+          </button>
+        }
+      />
+      <div className="filters">
+        <SearchField
+          placeholder={l("搜索姓名或邮箱", "Search by name or email")}
+          value={term}
+          change={(s) => {
+            search(s);
+            setPage(0);
+          }}
+        />
+        <Select
+          label={l("角色", "Role")}
+          value={role}
+          change={(s) => {
+            choose(s);
+            setPage(0);
+          }}
+          items={["", "admin", "member"].map((value) => ({
+            value,
+            label: value ? te("role", value) : l("全部角色", "All roles"),
+          }))}
+        />
+      </div>
+      <section className="card users-list">
+        {resource.error ? (
+          <Empty note={resource.error} retry={resource.reload} />
+        ) : !resource.value ? (
+          <Busy />
+        ) : !filtered.length ? (
+          <Empty icon={UsersRound} title={l("未找到用户", "No users found")} />
         ) : (
-          <div className="do-table-scroll">
-            <table className="mt-table">
-              <thead>
-                <tr>
-                  <th>{t("admin.users.user")}</th>
-                  <th>{t("settings.role")}</th>
-                  <th>{t("admin.users.apiScope")}</th>
-                  <th>{t("admin.users.apiKey")}</th>
-                  <th>{t("admin.users.created")}</th>
-                  <th>{t("admin.users.updated")}</th>
-                  <th>{t("common.action")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map((user) => {
-                  const isCurrentUser = user.id === currentUser.id;
-
-                  return (
-                    <tr key={user.id}>
+          <>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>{l("用户", "User")}</th>
+                    <th>{l("角色", "Role")}</th>
+                    <th>{l("API 权限", "API access")}</th>
+                    <th>{l("注册时间", "Joined")}</th>
+                    <th className="num">{l("操作", "Actions")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.slice(active * size, (active + 1) * size).map((item) => (
+                    <tr key={item.id}>
                       <td>
-                        <strong>{user.name}</strong>
-                        <div className="do-table-subtext">{user.email}</div>
+                        <div className="row">
+                          <Avatar name={item.name} />
+                          <div>
+                            <strong>{item.name}</strong>
+                            <small>{item.email}</small>
+                          </div>
+                        </div>
                       </td>
                       <td>
-                        <span className="mt-badge" data-intent={user.role === "admin" ? "positive" : undefined}>
-                          {te("role", user.role)}
+                        <span className={item.role === "admin" ? "badge green" : "badge"}>
+                          {te("role", item.role)}
                         </span>
                       </td>
-                      <td>{te("scope", user.apiKeyScope)}</td>
-                      <td>{user.apiKeyPrefix}...</td>
-                      <td>{formatDateTime(user.createdAt, intlLocale)}</td>
-                      <td>{formatDateTime(user.updatedAt, intlLocale)}</td>
-                      <td>
-                        <button
-                          className="mt-button"
-                          data-variant="danger"
-                          disabled={isCurrentUser || deletingUserId === user.id}
-                          onClick={() => void handleDeleteUser(user)}
-                          type="button"
-                        >
-                          {isCurrentUser ? t("admin.users.currentUser") : deletingUserId === user.id ? t("common.deleting") : t("common.delete")}
-                        </button>
+                      <td data-label="API">{te("scope", item.apiKeyScope)}</td>
+                      <td>{dateLabel(item.createdAt, intlLocale)}</td>
+                      <td className="num">
+                        {item.id === user.id ? (
+                          <span className="muted">{l("你", "You")}</span>
+                        ) : (
+                          <IconButton
+                            label={l("删除用户", "Delete user") + " " + item.name}
+                            className="danger"
+                            onClick={() => pick(item)}
+                          >
+                            <Trash2 />
+                          </IconButton>
+                        )}
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination count={filtered.length} page={active} size={size} onPage={setPage} />
+          </>
         )}
-      </article>
-    </section>
+      </section>
+      {picked && (
+        <Confirm
+          title={l("永久删除用户？", "Permanently delete user?")}
+          close={() => pick(undefined)}
+          action={async () => {
+            await apiClient.deleteAdminUser(picked.id);
+            resource.reload();
+            notify(l("已删除用户", "User deleted"));
+          }}
+        >
+          <strong>
+            {picked.name} · {picked.email}
+          </strong>
+          <br />
+          {l("该用户将失去访问权限，此操作无法撤销。", "This user will lose access. This action cannot be undone.")}
+        </Confirm>
+      )}
+    </>
   );
 }

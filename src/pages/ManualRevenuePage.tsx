@@ -1,381 +1,265 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { useState } from "react";
+import {
+  CalendarCheck,
+  Download,
+  ListChecks,
+  PencilLine,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  Trash2,
+  Wallet,
+} from "lucide-react";
 import { apiClient } from "../api/client";
 import type { ManualRevenueEntry } from "../domain/types";
-import { formatDateTime, formatMetricValue, type CurrencyFormatOptions } from "../lib/format";
 import { useDisplayCurrency } from "../lib/displayCurrency";
+import { dateLabel, downloadCsv, formatMetricValue, rawCurrency } from "../lib/format";
 import { useI18n } from "../lib/i18n";
+import { useResource, useWorkspace } from "../lib/workspace";
+import { Busy, Caution, Confirm, Empty, Heading, IconButton, Pagination, SearchField, Select } from "../ui/common";
+import { EntryEditor } from "../ui/EntryEditor";
+import "../styles/workspace.css";
 
-type ManualRevenueStatus = {
-  configured: boolean;
-  reportingCurrency: string;
-  entryCount: number;
-  totalRevenue: number;
-  todayRevenue: number;
-  warnings: string[];
-  lastReceivedAt?: string | null;
-};
-
-type ManualRevenueForm = {
-  channel: string;
-  amount: string;
-  currency: string;
-  receivedAt: string;
-  note: string;
-};
-
-type ManualRevenueCache = {
-  status: ManualRevenueStatus;
-  entries: ManualRevenueEntry[];
-  fetchedAt: number;
-};
-
-const MANUAL_REVENUE_CACHE_TTL_MS = 60_000;
-let manualRevenueCache: ManualRevenueCache | null = null;
-let manualRevenuePromise: Promise<ManualRevenueCache> | null = null;
-
-const emptyForm = (): ManualRevenueForm => ({
-  channel: "WeChat Pay",
-  amount: "",
-  currency: "CNY",
-  receivedAt: toDateTimeLocal(new Date().toISOString()),
-  note: "",
-});
-
-export function ManualRevenuePage() {
-  const { intlLocale, t } = useI18n();
+export default function ManualRevenuePage() {
+  const { l, intlLocale } = useI18n();
+  const { revision, refresh, notify, user, admin } = useWorkspace();
   const { currencyFormatOptions } = useDisplayCurrency();
-  const [entries, setEntries] = useState<ManualRevenueEntry[]>([]);
-  const [status, setStatus] = useState<ManualRevenueStatus | null>(null);
-  const [form, setForm] = useState<ManualRevenueForm>(() => emptyForm());
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-
-  const channelOptions = useMemo(
-    () => Array.from(new Set(["WeChat Pay", "Alipay", "USDT", "Crypto", "Bank Transfer", "Cash", ...entries.map((entry) => entry.channel)])),
-    [entries],
+  const summary = useResource(apiClient.getManualRevenueStatus, String(revision));
+  const entries = useResource(() => apiClient.listManualRevenueEntries({ limit: 500 }), String(revision));
+  const [edit, setEdit] = useState<ManualRevenueEntry | "new">();
+  const [remove, setRemove] = useState<ManualRevenueEntry>();
+  const [channel, choose] = useState("");
+  const [term, search] = useState("");
+  const [page, setPage] = useState(0);
+  const status = summary.value;
+  const list = entries.value?.entries ?? [];
+  const channels = [...new Set(list.map((entry) => entry.channel))].sort();
+  const filter = channels.includes(channel) ? channel : "";
+  const rows = list.filter(
+    (e) =>
+      (!filter || e.channel === filter) &&
+      [e.channel, e.currency, e.amount, e.note, e.createdByName, dateLabel(e.receivedAt, intlLocale)]
+        .join(" ")
+        .toLowerCase()
+        .includes(term.trim().toLowerCase()),
   );
-
-  useEffect(() => {
-    void loadManualRevenue({ preferCache: true });
-  }, []);
-
-  async function loadManualRevenue({ force = false, preferCache = false }: { force?: boolean; preferCache?: boolean } = {}) {
-    const cached = getFreshManualRevenueCache();
-    if (!force && cached) {
-      setStatus(cached.status);
-      setEntries(cached.entries);
-      setLoading(false);
-      setError("");
-      return;
-    }
-
-    if (preferCache && manualRevenueCache) {
-      setStatus(manualRevenueCache.status);
-      setEntries(manualRevenueCache.entries);
-      setLoading(false);
-    } else {
-      setLoading(true);
-    }
-    setError("");
-    try {
-      const next = await fetchManualRevenue(force);
-      setStatus(next.status);
-      setEntries(next.entries);
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : t("manual.loadError"));
-    } finally {
-      setLoading(false);
-    }
+  const size = 12;
+  const active = Math.min(page, Math.max(0, Math.ceil(rows.length / size) - 1));
+  const money = (value: number) =>
+    formatMetricValue(value, "currency", status?.reportingCurrency, intlLocale, currencyFormatOptions);
+  const native = (entry: ManualRevenueEntry) => rawCurrency(entry.amount, entry.currency, intlLocale, true);
+  function exportRows() {
+    downloadCsv("DataOcean Ledger", [
+      ["Received (UTC)", "Channel", "Amount", "Currency", "Note", "Recorded by"],
+      ...rows.map((e) => [e.receivedAt, e.channel, e.amount, e.currency, e.note, e.createdByName]),
+    ]);
   }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSaving(true);
-    setError("");
-    setMessage("");
-
-    try {
-      const payload = {
-        channel: form.channel.trim(),
-        amount: Number(form.amount),
-        currency: form.currency.trim().toUpperCase(),
-        receivedAt: form.receivedAt ? new Date(form.receivedAt).toISOString() : undefined,
-        note: form.note.trim(),
-      };
-
-      if (editingId) {
-        await apiClient.updateManualRevenueEntry(editingId, payload);
-        setMessage(t("manual.entryUpdated"));
-      } else {
-        await apiClient.createManualRevenueEntry(payload);
-        setMessage(t("manual.entryAdded"));
-      }
-
-      setEditingId(null);
-      setForm(emptyForm());
-      await loadManualRevenue({ force: true });
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : t("manual.saveError"));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleDelete(entry: ManualRevenueEntry) {
-    const confirmed = window.confirm(t("manual.confirmDelete", {
-      entry: `${entry.channel} ${formatRawAmount(entry, intlLocale, currencyFormatOptions)}`,
-    }));
-    if (!confirmed) {
-      return;
-    }
-
-    setError("");
-    setMessage("");
-    try {
-      await apiClient.deleteManualRevenueEntry(entry.id);
-      setMessage(t("manual.entryDeleted"));
-      await loadManualRevenue({ force: true });
-    } catch (deleteError) {
-      setError(deleteError instanceof Error ? deleteError.message : t("manual.deleteError"));
-    }
-  }
-
-  function startEditing(entry: ManualRevenueEntry) {
-    setEditingId(entry.id);
-    setForm({
-      channel: entry.channel,
-      amount: String(entry.amount),
-      currency: entry.currency,
-      receivedAt: toDateTimeLocal(entry.receivedAt),
-      note: entry.note ?? "",
-    });
-    setMessage("");
-    setError("");
-  }
-
-  function cancelEditing() {
-    setEditingId(null);
-    setForm(emptyForm());
-  }
-
   return (
-    <section className="mt-grid">
-      <article className="mt-card mt-span-12">
-        <div className="mt-card-header">
-          <div>
-            <h2 className="mt-card-title">{t("manual.title")}</h2>
-            <p className="mt-card-subtitle">{t("manual.subtitle")}</p>
-          </div>
-          <span className="mt-badge" data-intent="positive">
-            {t("common.live")}
-          </span>
-        </div>
-
-        <div className="do-admin-stats">
-          <div>
-            <span>{t("manual.today")}</span>
-            <strong>
-              {formatMetricValue(status?.todayRevenue ?? 0, "currency", status?.reportingCurrency ?? "USD", intlLocale, currencyFormatOptions)}
-            </strong>
-          </div>
-          <div>
-            <span>{t("manual.total")}</span>
-            <strong>
-              {formatMetricValue(status?.totalRevenue ?? 0, "currency", status?.reportingCurrency ?? "USD", intlLocale, currencyFormatOptions)}
-            </strong>
-          </div>
-          <div>
-            <span>{t("manual.entries")}</span>
-            <strong>{status?.entryCount ?? entries.length}</strong>
-          </div>
-        </div>
-
-        {status?.warnings.length ? <div className="do-auth-error do-admin-message">{status.warnings.join(" ")}</div> : null}
-        {error ? <div className="do-auth-error do-admin-message">{error}</div> : null}
-        {message ? <div className="do-admin-success do-admin-message">{message}</div> : null}
-
-        <form className="do-manual-form" onSubmit={(event) => void handleSubmit(event)}>
-          <label>
-            <span>{t("manual.amount")}</span>
-            <input
-              min="0"
-              required
-              step="0.00000001"
-              type="number"
-              value={form.amount}
-              onChange={(event) => setForm((current) => ({ ...current, amount: event.target.value }))}
-            />
-          </label>
-          <label>
-            <span>{t("manual.currency")}</span>
-            <input
-              maxLength={12}
-              required
-              value={form.currency}
-              onChange={(event) => setForm((current) => ({ ...current, currency: event.target.value.toUpperCase() }))}
-            />
-          </label>
-          <label>
-            <span>{t("manual.channel")}</span>
-            <input
-              list="manual-revenue-channels"
-              maxLength={80}
-              required
-              value={form.channel}
-              onChange={(event) => setForm((current) => ({ ...current, channel: event.target.value }))}
-            />
-            <datalist id="manual-revenue-channels">
-              {channelOptions.map((channel) => (
-                <option key={channel} value={channel} />
-              ))}
-            </datalist>
-          </label>
-          <label>
-            <span>{t("manual.receivedAt")}</span>
-            <input
-              required
-              type="datetime-local"
-              value={form.receivedAt}
-              onChange={(event) => setForm((current) => ({ ...current, receivedAt: event.target.value }))}
-            />
-          </label>
-          <label className="do-manual-note">
-            <span>{t("manual.note")}</span>
-            <textarea
-              rows={3}
-              value={form.note}
-              onChange={(event) => setForm((current) => ({ ...current, note: event.target.value }))}
-            />
-          </label>
-          <div className="do-manual-actions">
-            {editingId ? (
-              <button className="mt-button" onClick={cancelEditing} type="button">
-                {t("common.cancel")}
-              </button>
-            ) : null}
-            <button className="mt-button" data-variant="primary" disabled={saving} type="submit">
-              {saving ? t("manual.saving") : editingId ? t("manual.saveEntry") : t("manual.addEntry")}
-            </button>
-          </div>
-        </form>
-      </article>
-
-      <article className="mt-card mt-span-12">
-        <div className="mt-card-header">
-          <div>
-            <h2 className="mt-card-title">{t("manual.entries")}</h2>
-            <p className="mt-card-subtitle">
-              {status?.lastReceivedAt ? t("manual.lastReceived", { time: formatDateTime(status.lastReceivedAt, intlLocale) }) : t("manual.records")}
-            </p>
-          </div>
-          <button className="mt-button" onClick={() => void loadManualRevenue({ force: true })} type="button">
-            {t("common.refresh")}
-          </button>
-        </div>
-
-        {loading ? (
-          <div className="do-empty-state do-table-empty">
-            <h2>{t("manual.loadingTitle")}</h2>
-            <p>{t("manual.loadingText")}</p>
-          </div>
-        ) : entries.length === 0 ? (
-          <div className="do-empty-state do-table-empty">
-            <h2>{t("manual.emptyTitle")}</h2>
-            <p>{t("manual.emptyText")}</p>
-          </div>
-        ) : (
-          <div className="do-table-scroll">
-            <table className="mt-table">
-              <thead>
-                <tr>
-                  <th>{t("manual.received")}</th>
-                  <th>{t("manual.channel")}</th>
-                  <th>{t("manual.amount")}</th>
-                  <th>{t("manual.note")}</th>
-                  <th>{t("manual.createdBy")}</th>
-                  <th>{t("common.action")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {entries.map((entry) => (
-                  <tr key={entry.id}>
-                    <td>{formatDateTime(entry.receivedAt, intlLocale)}</td>
-                    <td>{entry.channel}</td>
-                    <td>
-                      <strong>{formatRawAmount(entry, intlLocale, currencyFormatOptions)}</strong>
-                    </td>
-                    <td>{entry.note || "--"}</td>
-                    <td>{entry.createdByName ?? entry.createdByEmail ?? "--"}</td>
-                    <td>
-                      <div className="do-row-actions">
-                        <button className="mt-button" onClick={() => startEditing(entry)} type="button">
-                          {t("common.edit")}
-                        </button>
-                        <button className="mt-button" data-variant="danger" onClick={() => void handleDelete(entry)} type="button">
-                          {t("common.delete")}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+    <>
+      <Heading
+        title={l("手动收入", "Revenue ledger")}
+        detail={l(
+          "记录转账、线下收款和其他收入，自动计入收入概览。",
+          "Record transfers and offline payments for your revenue overview.",
         )}
-      </article>
-    </section>
+        actions={
+          <>
+            <IconButton
+              label={l("刷新", "Refresh")}
+              className="outline"
+              disabled={entries.loading || summary.loading}
+              onClick={refresh}
+            >
+              <RefreshCw />
+            </IconButton>
+            <button className="btn primary" onClick={() => setEdit("new")}>
+              <Plus />
+              {l("记一笔", "Add revenue")}
+            </button>
+          </>
+        }
+      />
+      <div className="stack">
+        {status ? (
+          <section className="card stat-strip">
+            <div>
+              <span className="tint">
+                <Wallet />
+              </span>
+              <div>
+                <small>{l("累计手动收入", "Total recorded")}</small>
+                <strong className="number">{money(status.totalRevenue)}</strong>
+              </div>
+              <Caution messages={status.warnings} />
+            </div>
+            <div>
+              <span className="tint sky">
+                <CalendarCheck />
+              </span>
+              <div>
+                <small>{l("今日收入", "Received today")}</small>
+                <strong className="number">{money(status.todayRevenue)}</strong>
+              </div>
+            </div>
+            <div>
+              <span className="tint gold">
+                <ListChecks />
+              </span>
+              <div>
+                <small>{l("累计笔数", "Entries")}</small>
+                <strong className="number">{status.entryCount.toLocaleString(intlLocale)}</strong>
+              </div>
+            </div>
+          </section>
+        ) : summary.error ? (
+          <Empty note={summary.error} retry={summary.reload} />
+        ) : (
+          <Busy />
+        )}
+        <section className="card ledger">
+          <header className="panel-head">
+            <h2>
+              {l("收款记录", "Payments")}
+              <small>{list.length === 500 ? l("最近 500 条", "Latest 500") : rows.length}</small>
+            </h2>
+            <div className="tools">
+              <SearchField
+                value={term}
+                change={(s) => {
+                  search(s);
+                  setPage(0);
+                }}
+                placeholder={l("搜索渠道、金额或备注", "Search payments")}
+              />
+              <Select
+                label={l("渠道", "Channel")}
+                value={filter}
+                change={(s) => {
+                  choose(s);
+                  setPage(0);
+                }}
+                items={[
+                  { value: "", label: l("全部渠道", "All channels") },
+                  ...channels.map((s) => ({ value: s, label: s })),
+                ]}
+              />
+              <IconButton
+                className="outline"
+                label={l("导出 CSV", "Export CSV")}
+                onClick={exportRows}
+                disabled={!rows.length}
+              >
+                <Download />
+              </IconButton>
+            </div>
+          </header>
+          {entries.error ? (
+            <Empty note={entries.error} retry={entries.reload} />
+          ) : !entries.value ? (
+            <Busy />
+          ) : !rows.length ? (
+            <Empty
+              icon={ReceiptText}
+              title={
+                list.length
+                  ? l("没有匹配的收款记录", "No matching payments")
+                  : l("还没有手动收入", "No manual income yet")
+              }
+            >
+              {list.length ? (
+                <button
+                  className="btn"
+                  onClick={() => {
+                    search("");
+                    choose("");
+                  }}
+                >
+                  {l("清除筛选", "Clear filters")}
+                </button>
+              ) : (
+                <button className="btn" onClick={() => setEdit("new")}>
+                  {l("记录第一笔收入", "Record a payment")}
+                </button>
+              )}
+            </Empty>
+          ) : (
+            <>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{l("渠道", "Channel")}</th>
+                      <th>{l("收款时间", "Received")}</th>
+                      <th className="num">{l("原币金额", "Amount")}</th>
+                      <th>{l("备注", "Note")}</th>
+                      <th>{l("录入人", "Added by")}</th>
+                      <th className="num">{l("操作", "Actions")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.slice(active * size, (active + 1) * size).map((entry) => (
+                      <tr key={entry.id}>
+                        <td>
+                          <strong>{entry.channel}</strong>
+                        </td>
+                        <td>{dateLabel(entry.receivedAt, intlLocale)}</td>
+                        <td className="num">
+                          <strong>{native(entry)}</strong>
+                        </td>
+                        <td className={entry.note ? "note" : "note none"}>{entry.note || "—"}</td>
+                        <td data-label={l("录入人", "Added by")}>
+                          {entry.createdByName ?? entry.createdByEmail ?? "—"}
+                        </td>
+                        <td className="num">
+                          {admin || entry.createdBy === user.id ? (
+                            <>
+                              <IconButton label={l("编辑收入", "Edit revenue")} onClick={() => setEdit(entry)}>
+                                <PencilLine />
+                              </IconButton>
+                              <IconButton
+                                label={l("删除收入", "Delete revenue")}
+                                className="danger"
+                                onClick={() => setRemove(entry)}
+                              >
+                                <Trash2 />
+                              </IconButton>
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination count={rows.length} page={active} size={size} onPage={setPage} />
+            </>
+          )}
+        </section>
+      </div>
+      {edit && (
+        <EntryEditor
+          entry={edit === "new" ? undefined : edit}
+          channels={channels}
+          close={() => setEdit(undefined)}
+        />
+      )}
+      {remove && (
+        <Confirm
+          title={l("删除这笔收入？", "Delete payment?")}
+          close={() => setRemove(undefined)}
+          action={async () => {
+            await apiClient.deleteManualRevenueEntry(remove.id);
+            refresh();
+            notify(l("已删除收入记录", "Payment deleted"));
+          }}
+        >
+          {remove.channel} · {native(remove)} · {dateLabel(remove.receivedAt, intlLocale)}
+          <br />
+          {l("此操作无法撤销，收入汇总会重新计算。", "This is permanent and will change your revenue totals.")}
+        </Confirm>
+      )}
+    </>
   );
-}
-
-export function clearManualRevenuePageCache() {
-  manualRevenueCache = null;
-  manualRevenuePromise = null;
-}
-
-function getFreshManualRevenueCache() {
-  if (!manualRevenueCache) {
-    return null;
-  }
-
-  return Date.now() - manualRevenueCache.fetchedAt < MANUAL_REVENUE_CACHE_TTL_MS ? manualRevenueCache : null;
-}
-
-async function fetchManualRevenue(force: boolean) {
-  if (!force && manualRevenuePromise) {
-    return manualRevenuePromise;
-  }
-
-  manualRevenuePromise = Promise.all([
-    apiClient.getManualRevenueStatus(),
-    apiClient.listManualRevenueEntries({ limit: 100 }),
-  ])
-    .then(([statusResult, entriesResult]) => {
-      manualRevenueCache = {
-        status: statusResult,
-        entries: entriesResult.entries,
-        fetchedAt: Date.now(),
-      };
-      return manualRevenueCache;
-    })
-    .finally(() => {
-      manualRevenuePromise = null;
-    });
-
-  return manualRevenuePromise;
-}
-
-function toDateTimeLocal(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return "";
-  }
-  const offsetMs = date.getTimezoneOffset() * 60 * 1000;
-  return new Date(date.getTime() - offsetMs).toISOString().slice(0, 16);
-}
-
-function formatRawAmount(entry: ManualRevenueEntry, locale: string, currencyFormatOptions: CurrencyFormatOptions) {
-  return formatMetricValue(entry.amount, "currency", entry.currency, locale, currencyFormatOptions);
 }

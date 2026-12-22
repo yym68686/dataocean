@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ChartQuerySpec, ChartSpec, QueryResult } from "../domain/types";
 import { apiClient } from "../api/client";
 
@@ -14,21 +14,32 @@ type PanelQueryCacheEntry = {
   promise?: Promise<QueryResult>;
 };
 
+// The active dashboard tracks only the panels it renders, including slow refreshes.
+export const PanelActivity = createContext<() => (() => void) | void>(() => undefined);
+
 const PANEL_QUERY_CACHE_LIMIT = 200;
 const panelQueryCache = new Map<string, PanelQueryCacheEntry>();
 
 // PostgreSQL jsonb and JS literals may enumerate the same fields differently.
 function panelQueryKey({ dataSourceId, metric, timeRange, dimensions, filters = {} }: ChartQuerySpec) {
-  const sortedFilters = Object.keys(filters).sort().map((key) => [key, filters[key]]);
+  const sortedFilters = Object.keys(filters)
+    .sort()
+    .map((key) => [key, filters[key]]);
   return JSON.stringify([dataSourceId, metric, timeRange, dimensions, sortedFilters]);
 }
 
-export function usePanelQuery(panel: ChartSpec) {
+export function usePanelQuery(panel: ChartSpec, revision = 0) {
+  const track = useContext(PanelActivity);
+  const [retryIndex, setRetry] = useState(0);
   const panelRef = useRef(panel);
   panelRef.current = panel;
-  const refreshInterval = panel.query.refreshIntervalMs;
+  const refreshInterval = Math.max(5000, panel.query.refreshIntervalMs || 60000);
   const key = useMemo(() => panelQueryKey(panel.query), [panel.query]);
   const [state, setState] = useState<QueryState>(() => getInitialQueryState(key, refreshInterval));
+
+  useEffect(() => {
+    if (state.loading) return track();
+  }, [state.loading, track]);
 
   useEffect(() => {
     let cancelled = false;
@@ -37,7 +48,7 @@ export function usePanelQuery(panel: ChartSpec) {
     const cached = getFreshCachedPanelQuery(key, refreshInterval);
     if (cached) {
       setState({ result: cached.result, loading: false });
-      timer = window.setTimeout(run, getNextRefreshDelay(cached.fetchedAt, refreshInterval));
+      schedule(getNextRefreshDelay(cached.fetchedAt, refreshInterval));
     } else {
       const stale = panelQueryCache.get(key);
       if (stale?.result) {
@@ -48,9 +59,21 @@ export function usePanelQuery(panel: ChartSpec) {
       void run();
     }
 
+    function schedule(delay: number) {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        // Another panel may already have refreshed this query while our timer was pending.
+        const fresh = getFreshCachedPanelQuery(key, refreshInterval);
+        if (fresh) {
+          setState({ result: fresh.result, loading: false });
+          schedule(getNextRefreshDelay(fresh.fetchedAt, refreshInterval));
+        } else void run();
+      }, delay);
+    }
+
     async function run() {
       try {
-        setState((current) => ({ result: current.result, loading: !current.result }));
+        setState((current) => ({ ...current, loading: true }));
         const result = await fetchPanelQuery(panelRef.current, key);
         if (!cancelled) {
           setState({ result, loading: false });
@@ -66,9 +89,7 @@ export function usePanelQuery(panel: ChartSpec) {
         }
       }
 
-      if (!cancelled) {
-        timer = window.setTimeout(run, refreshInterval);
-      }
+      schedule(refreshInterval);
     }
 
     return () => {
@@ -77,9 +98,26 @@ export function usePanelQuery(panel: ChartSpec) {
         window.clearTimeout(timer);
       }
     };
-  }, [key, refreshInterval]);
+  }, [key, refreshInterval, revision, retryIndex]);
 
-  return state;
+  return {
+    ...state,
+    retry: () => {
+      if (state.loading) return;
+      const cached = panelQueryCache.get(key);
+      if (cached) cached.fetchedAt = 0;
+      setRetry((n) => n + 1);
+    },
+  };
+}
+
+export function invalidatePanelQueries() {
+  // Keep each last successful result visible during a refresh. Responses that
+  // started before a mutation must not populate the cache afterwards.
+  for (const [key, entry] of panelQueryCache) {
+    if (entry.result) panelQueryCache.set(key, { result: entry.result, fetchedAt: 0 });
+    else panelQueryCache.delete(key);
+  }
 }
 
 export function clearPanelQueryCache() {

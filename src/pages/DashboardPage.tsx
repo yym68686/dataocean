@@ -1,76 +1,136 @@
-import type { Dashboard, DataSource, MetricDefinition, ThemeMode, TimeRange } from "../domain/types";
-import { PanelRenderer } from "../components/panels/PanelRenderer";
+import { useCallback, useState } from "react";
+import { CalendarDays, Check, ChevronDown, Layers3, Plus, RefreshCw } from "lucide-react";
 import { useI18n } from "../lib/i18n";
+import { PanelActivity } from "../hooks/usePanelQuery";
+import { boards } from "../lib/panels";
+import { href, useWorkspace } from "../lib/workspace";
+import { Empty, Heading, IconButton, Mark, Modal } from "../ui/common";
+import { Panel, isSummary, Summaries } from "../ui/Panels";
+import { AddPanel } from "../ui/PanelTools";
+import { EntryEditor } from "../ui/EntryEditor";
 
-type DashboardPageProps = {
-  dashboard: Dashboard;
-  dataSources: DataSource[];
-  metrics: MetricDefinition[];
-  activeRange: TimeRange;
-  selectedPanelId?: string;
-  theme: ThemeMode;
-  onSelectPanel: (panelId: string) => void;
-};
-
-export function DashboardPage({
-  dashboard,
-  dataSources,
-  metrics,
-  activeRange,
-  selectedPanelId,
-  theme,
-  onSelectPanel,
-}: DashboardPageProps) {
-  const { t, tx } = useI18n();
-  const activeSources = dataSources.filter((source) => ["live", "polling", "synced"].includes(source.status)).length;
-  const dashboardSource = dashboard.dataSourceId ? dataSources.find((source) => source.id === dashboard.dataSourceId) : undefined;
-
+export default function DashboardPage() {
+  const { route, data, refresh } = useWorkspace();
+  const { l, tx, intlLocale } = useI18n();
+  const [open, show] = useState<"switch" | "entry">();
+  const [pending, setPending] = useState(0);
+  const track = useCallback(() => {
+    setPending((n) => n + 1);
+    return () => setPending((n) => n - 1);
+  }, []);
+  const spinning = pending > 0;
+  const list = boards(data);
+  const board = route.parts[0] ? list.find((item) => item.id === route.parts[0]) : data.dashboard;
+  if (!board)
+    return (
+      <Empty title={l("看板不存在", "Dashboard not found")}>
+        <a className="btn" href={href("overview")}>
+          {l("返回概览", "Back to overview")}
+        </a>
+      </Empty>
+    );
+  const summaries = board.panels.filter(isSummary);
+  const rest = board.panels.filter((p) => !isSummary(p));
+  const date = new Date().toLocaleDateString(intlLocale, {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    weekday: "long",
+  });
+  const source = data.dataSources.find((s) => s.id === board.dataSourceId);
+  const close = () => show(undefined);
   return (
     <>
-      <section className="do-query-strip" aria-label={t("dashboard.summary")}>
-        <div className="do-query-chip">
-          <span className="do-query-label">{t("dashboard.dashboard")}</span>
-          <strong>{tx(dashboard.name)}</strong>
+      <Heading
+        title={
+          <button
+            className="board-title"
+            aria-haspopup="dialog"
+            title={l("切换看板", "Switch dashboard")}
+            onClick={() => show("switch")}
+          >
+            {tx(board.name)}
+            <ChevronDown />
+          </button>
+        }
+        detail={
+          <>
+            <CalendarDays />
+            {date}
+            {source && (
+              <>
+                {" "}
+                ·{" "}
+                <a className="link" href={href("sources", source.id)}>
+                  {tx(source.name)}
+                </a>
+              </>
+            )}
+          </>
+        }
+        actions={
+          <>
+            <IconButton
+              label={l("刷新看板", "Refresh dashboard")}
+              className="outline"
+              disabled={spinning}
+              onClick={refresh}
+            >
+              <RefreshCw className={spinning ? "spin" : ""} />
+            </IconButton>
+            <AddPanel board={board} />
+            <button className="btn primary" onClick={() => show("entry")}>
+              <Plus />
+              {l("记一笔", "Add revenue")}
+            </button>
+          </>
+        }
+      />
+      <PanelActivity.Provider value={track}>
+        <div className="stack dashboard" aria-busy={spinning}>
+          <Summaries panels={summaries} board={board} />
+          {rest.map((panel) => (
+            <Panel key={panel.id} panel={panel} board={board} />
+          ))}
+          {!board.panels.length && (
+            <div className="card">
+              <Empty icon={Layers3} title={l("此看板还没有面板", "No panels on this dashboard")}>
+                <a href={href("metrics")} className="btn">
+                  {l("浏览指标库", "Browse metrics")}
+                </a>
+              </Empty>
+            </div>
+          )}
         </div>
-        <div className="do-query-chip">
-          <span className="do-query-label">{t("dashboard.timeRange")}</span>
-          <strong>{activeRange.toUpperCase()}</strong>
-        </div>
-        <div className="do-query-chip">
-          <span className="do-query-label">{t("dashboard.source")}</span>
-          <strong>{dashboardSource ? tx(dashboardSource.name) : t("dashboard.multiSource")}</strong>
-        </div>
-        <div className="do-query-chip">
-          <span className="do-query-label">{t("dashboard.activeSources")}</span>
-          <strong>{activeSources} / {dataSources.length}</strong>
-        </div>
-        <div className="do-query-chip">
-          <span className="do-query-label">{t("dashboard.semanticMetrics")}</span>
-          <strong>{metrics.length}</strong>
-        </div>
-      </section>
-
-      <section className="mt-grid do-dashboard-grid">
-        {dashboard.panels.map((panel) => (
-          <PanelRenderer
-            key={panel.id}
-            dataSources={dataSources}
-            panel={{
-              ...panel,
-              query: { ...panel.query, timeRange: activeRange },
-            }}
-            selected={selectedPanelId === panel.id}
-            onSelect={() => onSelectPanel(panel.id)}
-            theme={theme}
-          />
-        ))}
-        {dashboard.panels.length === 0 ? (
-          <article className="mt-card mt-span-12 do-empty-state">
-            <h2>{t("dashboard.noPanels")}</h2>
-            <p>{t("dashboard.noPanelsText")}</p>
-          </article>
-        ) : null}
-      </section>
+      </PanelActivity.Provider>
+      {open === "entry" && <EntryEditor close={close} />}
+      {open === "switch" && (
+        <Modal title={l("切换看板", "Switch dashboard")} close={close}>
+          <div className="menu-list boards">
+            {list.map((d) => (
+              <a
+                key={d.id}
+                href={href("overview", d.id)}
+                onClick={close}
+                aria-current={d.id === board.id ? "page" : undefined}
+              >
+                <Mark kind={data.dataSources.find((s) => s.id === d.dataSourceId)?.kind ?? "aggregate"} />
+                <span>
+                  {tx(d.name)}
+                  <small>
+                    {d.panels.length} {l("个面板", "panels")}
+                  </small>
+                </span>
+                {d.id === board.id && <Check />}
+              </a>
+            ))}
+            <a href={href("templates")} className="link">
+              <Layers3 />
+              {l("浏览看板模板", "Browse templates")}
+            </a>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }

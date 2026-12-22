@@ -26,17 +26,16 @@ const fallbackSettings: CurrencySettings = {
   reportingCurrency: "USD",
   supportedDisplayCurrencies: ["USD", "CNY"],
   defaultDisplayCurrency: "USD",
-  rates: {
-    USD: { USD: 1, CNY: 7.2 },
-    CNY: { USD: 1 / 7.2, CNY: 1 },
-  },
+  rates: {},
 };
 
 const DisplayCurrencyContext = createContext<DisplayCurrencyContextValue | null>(null);
 
 export function DisplayCurrencyProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<CurrencySettings>(fallbackSettings);
-  const [displayCurrency, setDisplayCurrencyState] = useState<DisplayCurrencyCode>(() => readInitialDisplayCurrency());
+  const [displayCurrency, setDisplayCurrencyState] = useState<DisplayCurrencyCode>(() =>
+    readInitialDisplayCurrency(),
+  );
 
   useEffect(() => {
     window.localStorage.setItem(DISPLAY_CURRENCY_STORAGE_KEY, displayCurrency);
