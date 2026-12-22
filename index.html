@@ -7,15 +7,58 @@
     <link rel="icon" type="image/svg+xml" href="/tide.svg" />
     <script>
       (() => {
-        const stored = localStorage.getItem("dataocean-theme");
+        let stored, locale;
+        try {
+          stored = localStorage.getItem("dataocean-theme");
+          locale = localStorage.getItem("dataocean-locale");
+        } catch {}
         const systemDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches;
         const theme = stored === "dark" || stored === "light" ? stored : systemDark ? "dark" : "light";
         document.documentElement.dataset.theme = theme;
+
+        // A rolling update can briefly route an entry asset to the previous
+        // replica. React cannot display its error boundary until JS loads.
+        let missedEntry = false;
+        function onAssetError({ target }) {
+          const script = target instanceof HTMLScriptElement && target.type === "module";
+          const style = target instanceof HTMLLinkElement && target.rel === "stylesheet";
+          if (script || style) missedEntry = true;
+        }
+        window.addEventListener("error", onAssetError, true);
+        document.addEventListener("DOMContentLoaded", () => {
+          window.removeEventListener("error", onAssetError, true);
+          if (!missedEntry) return;
+          const zh = (locale || navigator.language).toLowerCase().startsWith("zh");
+          const notice = document.getElementById("entry-error");
+          document.getElementById("root").hidden = true;
+          notice.hidden = false;
+          notice.lang = zh ? "zh" : "en";
+          const message = notice.querySelector("p");
+          const button = notice.querySelector("button");
+          message.textContent = zh ? "页面资源加载失败，请重新加载。" : "Page resources couldn’t load. Please retry.";
+          button.textContent = zh ? "重新加载" : "Reload";
+          button.onclick = () => location.reload();
+          // Retry at most once per minute per tab. If storage is unavailable,
+          // leave the user in control instead of starting a reload loop.
+          try {
+            const key = "dataocean-entry-retry";
+            if (navigator.onLine && Date.now() - Number(sessionStorage.getItem(key)) > 60000) {
+              sessionStorage.setItem(key, String(Date.now()));
+              message.textContent = zh ? "正在重新加载页面…" : "Reloading the page…";
+              setTimeout(() => location.reload(), 1200);
+            }
+          } catch {}
+        });
       })();
     </script>
   </head>
   <body>
     <div id="root"></div>
+    <main id="entry-error" hidden role="alert" style="padding: 24vh 24px 0; text-align: center; font-family: system-ui">
+      <strong>DataOcean</strong>
+      <p style="margin: 12px 0 20px"></p>
+      <button type="button" style="background: #086e64; color: white; padding: 10px 20px; border: 0; border-radius: 8px; cursor: pointer"></button>
+    </main>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

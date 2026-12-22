@@ -1,6 +1,5 @@
 import express from "express";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { mountFrontend } from "./frontend.js";
 import { getCurrencyDisplayConfig } from "./currency.js";
 import { migrateDatabase, pool, waitForDatabase } from "./database.js";
 import {
@@ -84,8 +83,6 @@ import {
   readCollectSecret,
 } from "./analytics.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const distDir = path.resolve(__dirname, "..", "dist");
 const port = Number(process.env.PORT ?? 80);
 
 const app = express();
@@ -616,20 +613,7 @@ app.delete("/api/dashboards/:dashboardId/panels/:panelId", requireAuth, requireA
   res.json(await deleteDashboardPanel(req.params.dashboardId, req.params.panelId, req.auth.user.id));
 }));
 
-app.use(express.static(distDir, { index: false }));
-// A rolling deployment can briefly send a new chunk URL to an older
-// replica. The edge caches 200s under /assets/ as immutable for a year.
-// Never let the SPA document become that chunk's cached response.
-app.use("/assets", (_req, res) => {
-  res.set("Cache-Control", "no-store").sendStatus(404);
-});
-app.use((req, res, next) => {
-  if (req.path.startsWith("/api/")) {
-    next();
-    return;
-  }
-  res.set("Cache-Control", "no-cache").sendFile(path.join(distDir, "index.html"));
-});
+mountFrontend(app);
 
 app.use((req, res) => {
   res.status(404).json({ error: { message: "Not found" } });
