@@ -170,7 +170,8 @@ function TrendBody({
   const display = selectedSeries ? [selectedSeries] : separate ? [total] : series;
   const lines = display.map((s) => ({ ...s, name: tx(s.name) }));
   const daily =
-    ["1m", "all"].includes(timeRange) || (timeRange === "1w" && /^(aggregate|sub2api|nl2pcb)_/.test(metric));
+    ["1m", "all"].includes(timeRange) ||
+    (timeRange === "1w" && /^(aggregate|sub2api|nl2pcb|hanfupay)_/.test(metric));
   const plot = (tall = false) => (
     <Plot series={lines} format={fmt} title={title} mode={mode} daily={daily} tall={tall} />
   );

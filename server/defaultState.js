@@ -1,3 +1,69 @@
+const hanfuPaySource = {
+  id: "hanfupay-payments",
+  name: "HanfuPay",
+  kind: "hanfupay",
+  status: "waiting",
+  description: "Direct merchant connection for Alipay and WeChat Pay orders, net of refunds.",
+  endpoint: "https://hanfupay.com",
+  auth: "rsa",
+  refreshIntervalMs: 60000,
+  lastSyncAt: "",
+  owner: "Revenue",
+  fields: [
+    { key: "paid_at", label: "Paid At", type: "time" },
+    { key: "channel", label: "Payment Type", type: "string" },
+    { key: "trade_no", label: "HanfuPay Trade No", type: "string" },
+    { key: "amount", label: "Order Amount", type: "number" },
+    { key: "refunded", label: "Refunded Amount", type: "number" },
+    { key: "value", label: "Net Amount", type: "number" },
+  ],
+};
+
+const hanfuPayMetrics = [
+  ["total_revenue", "Net Revenue", "Paid HanfuPay orders less refunds, excluding frozen orders."],
+  ["today_revenue", "Today Revenue", "Net HanfuPay revenue paid today in Shanghai time."],
+  ["total_orders", "Paid Orders", "Paid HanfuPay orders with a positive net amount."],
+  ["refunds", "Refunded Amount", "Total confirmed partial and full refunds."],
+  ["revenue_trend", "Daily Revenue", "Daily HanfuPay net revenue by payment date."],
+  ["recent_orders", "Recent Orders", "Latest 200 paid and refunded HanfuPay orders."],
+].map(([suffix, name, description]) => ({
+  id: "metric-hanfupay-" + suffix.replaceAll("_", "-"),
+  key: "hanfupay_" + suffix,
+  name,
+  description,
+  dataSourceId: hanfuPaySource.id,
+  field: "value",
+  timeField: suffix === "recent_orders" ? "paid_at" : "timestamp",
+  aggregation: suffix === "revenue_trend" ? "sum" : "latest",
+  format: suffix === "total_orders" ? "number" : "currency",
+  ...(suffix !== "total_orders" && { unit: "CNY" }),
+  dimensions: ["channel"],
+}));
+
+const hanfuPayDashboard = {
+  id: "dashboard-hanfupay-revenue",
+  name: "HanfuPay Revenue",
+  description: "HanfuPay net revenue, refunds and order details.",
+  dataSourceId: hanfuPaySource.id,
+  teamId: "team-core",
+  defaultTimeRange: "1m",
+  refreshIntervalMs: 60000,
+  panels: hanfuPayMetrics.map((metric, index) => {
+    const trend = metric.key === "hanfupay_revenue_trend";
+    const table = metric.key === "hanfupay_recent_orders";
+    return {
+      id: metric.id.replace("metric-", "panel-"),
+      title: metric.name,
+      description: metric.description,
+      renderer: trend ? "lightweight-timeseries" : table ? "table" : "kpi",
+      query: { dataSourceId: hanfuPaySource.id, metric: metric.key, timeRange: trend || table ? "1m" : "all",
+        refreshIntervalMs: hanfuPaySource.refreshIntervalMs },
+      encoding: trend ? { x: "timestamp", y: "value" } : table ? {} : { value: "value" },
+      layout: index < 4 ? { x: index * 3, y: 0, w: 3, h: 1 } : { x: 0, y: trend ? 1 : 5, w: 12, h: trend ? 4 : 3 },
+    };
+  }),
+};
+
 const dataSources = [
   {
     id: "revenue-aggregate",
@@ -103,6 +169,7 @@ const dataSources = [
       { key: "endtime", label: "Paid At", type: "time" },
     ],
   },
+  hanfuPaySource,
   {
     id: "manual-revenue",
     name: "Manual Revenue",
@@ -274,7 +341,7 @@ const metrics = [
     id: "metric-aggregate-revenue-entries",
     key: "aggregate_revenue_entries",
     name: "Revenue Entries",
-    description: "Latest revenue entries from Zhupay, Yizhifu, Creem, manual income, and Sub2API earnings channels.",
+    description: "Latest income entries from all connected and manual revenue channels.",
     dataSourceId: "revenue-aggregate",
     field: "normalized_value",
     timeField: "received_at",
@@ -776,7 +843,7 @@ const aggregatePanels = [
     style: { seriesStyle: "line", colorIntent: "primary" },
     interactions: { crosshair: true, zoom: true, rangeSwitcher: true },
     layout: { x: 0, y: 1, w: 12, h: 4 },
-    description: "Daily Zhupay, Yizhifu, Creem, Manual, Sub2API, and normalized total revenue.",
+    description: "Daily provider revenue and normalized daily total revenue in one chart.",
   },
   {
     id: "panel-aggregate-revenue-entries",
@@ -1134,6 +1201,7 @@ const dashboards = [
     refreshIntervalMs: 60000,
     panels: yizhifuPanels,
   },
+  hanfuPayDashboard,
   {
     id: "dashboard-creem-revenue",
     name: "Creem Revenue",
@@ -1169,7 +1237,7 @@ const dashboards = [
 
 export const defaultAppState = {
   dataSources,
-  metrics,
+  metrics: [...metrics, ...hanfuPayMetrics],
   activeDashboardId: "dashboard-command-center",
   dashboards,
   alerts: [],

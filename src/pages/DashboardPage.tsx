@@ -1,10 +1,11 @@
 import { useCallback, useState } from "react";
-import { CalendarDays, Check, ChevronDown, Layers3, Plus, RefreshCw } from "lucide-react";
+import { CalendarDays, Check, ChevronDown, CreditCard, Layers3, Plus, RefreshCw } from "lucide-react";
+import { apiClient } from "../api/client";
 import { useI18n } from "../lib/i18n";
 import { PanelActivity } from "../hooks/usePanelQuery";
 import { boards } from "../lib/panels";
-import { href, useWorkspace } from "../lib/workspace";
-import { Empty, Heading, IconButton, Mark, Modal } from "../ui/common";
+import { href, useResource, useWorkspace } from "../lib/workspace";
+import { Busy, Empty, Heading, IconButton, Mark, Modal } from "../ui/common";
 import { Panel, isSummary, Summaries } from "../ui/Panels";
 import { AddPanel } from "../ui/PanelTools";
 import { EntryEditor } from "../ui/EntryEditor";
@@ -39,6 +40,25 @@ export default function DashboardPage() {
   });
   const source = data.dataSources.find((s) => s.id === board.dataSourceId);
   const close = () => show(undefined);
+  const panels = (
+    <PanelActivity.Provider value={track}>
+      <div className="stack dashboard" aria-busy={spinning}>
+        <Summaries panels={summaries} board={board} />
+        {rest.map((panel) => (
+          <Panel key={panel.id} panel={panel} board={board} />
+        ))}
+        {!board.panels.length && (
+          <div className="card">
+            <Empty icon={Layers3} title={l("此看板还没有面板", "No panels on this dashboard")}>
+              <a href={href("metrics")} className="btn">
+                {l("浏览指标库", "Browse metrics")}
+              </a>
+            </Empty>
+          </div>
+        )}
+      </div>
+    </PanelActivity.Provider>
+  );
   return (
     <>
       <Heading
@@ -86,23 +106,11 @@ export default function DashboardPage() {
           </>
         }
       />
-      <PanelActivity.Provider value={track}>
-        <div className="stack dashboard" aria-busy={spinning}>
-          <Summaries panels={summaries} board={board} />
-          {rest.map((panel) => (
-            <Panel key={panel.id} panel={panel} board={board} />
-          ))}
-          {!board.panels.length && (
-            <div className="card">
-              <Empty icon={Layers3} title={l("此看板还没有面板", "No panels on this dashboard")}>
-                <a href={href("metrics")} className="btn">
-                  {l("浏览指标库", "Browse metrics")}
-                </a>
-              </Empty>
-            </div>
-          )}
-        </div>
-      </PanelActivity.Provider>
+      {source?.kind === "hanfupay" && board.panels.every((p) => p.query.dataSourceId === source.id) ? (
+        <HanfuPayBoard sourceId={source.id}>{panels}</HanfuPayBoard>
+      ) : (
+        panels
+      )}
       {open === "entry" && <EntryEditor close={close} />}
       {open === "switch" && (
         <Modal title={l("切换看板", "Switch dashboard")} close={close}>
@@ -132,5 +140,34 @@ export default function DashboardPage() {
         </Modal>
       )}
     </>
+  );
+}
+
+function HanfuPayBoard({ sourceId, children }: { sourceId: string; children: React.ReactNode }) {
+  const { admin, revision } = useWorkspace();
+  const { l } = useI18n();
+  const { loading, value } = useResource(apiClient.getHanfuPayStatus, String(revision));
+  if (loading && !value) return <Busy />;
+  // Keep the last imported results available if the status check fails.
+  if (value?.configured !== false) return children;
+  return (
+    <section className="card">
+      <Empty
+        icon={CreditCard}
+        title={l("尚未连接汉付 Pay", "HanfuPay is not connected")}
+        note={
+          admin
+            ? l(
+                "在数据源中填写商户号和密钥，保存后即可查看订单和净收入。",
+                "Connect your merchant account in Data sources to see orders and net revenue.",
+              )
+            : l("请管理员在数据源中配置汉付 Pay。", "Ask an administrator to connect HanfuPay in Data sources.")
+        }
+      >
+        <a className="btn primary" href={href("sources", sourceId)}>
+          {admin ? l("前往配置", "Set up connection") : l("查看数据源", "View source")}
+        </a>
+      </Empty>
+    </section>
   );
 }

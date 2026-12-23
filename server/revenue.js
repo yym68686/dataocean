@@ -9,6 +9,7 @@ import {
 } from "./sub2api.js";
 import { getYizhifuDay, getYizhifuSchedulerStatus, getYizhifuSnapshotAdjustmentRows } from "./yizhifu.js";
 import { getZhupaySchedulerStatus } from "./zhupay.js";
+import { hanfuPayDaily, hanfuPayOrders, hanfuPayTotals, hanfuPayWarnings } from "./hanfupay.js";
 
 export async function queryRevenueMetric({ dataSource, metric, query }) {
   if (metric.key === "aggregate_revenue_trend") {
@@ -58,7 +59,8 @@ async function createAggregateKpiResult({ dataSource, metric }) {
       { key: "value", label: metric.name, type: "number", format: metric.format, unit: metric.unit },
     ],
     rows,
-    meta: createMeta({ dataSource, metric, warnings: isCount ? [] : totals.warnings }),
+    meta: createMeta({ dataSource, metric, warnings: !isCount ? totals.warnings :
+      metric.key === "aggregate_transaction_count" ? totals.countWarnings : [] }),
   };
 }
 
@@ -114,6 +116,18 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
       seriesBuckets,
       totalBuckets,
     });
+  }
+
+  const hanfu = await hanfuPayTotals();
+  if (hanfu) {
+    warnings.push(...hanfuPayWarnings(hanfu));
+    const rate = getFxRate("CNY", reportingCurrency);
+    if (rate === null) {
+      warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; HanfuPay is excluded from aggregate total.`);
+    } else {
+      addRowsToBuckets({ rows: await hanfuPayDaily(start), seriesName: "HanfuPay",
+        stepSeconds, rate, seriesBuckets, totalBuckets });
+    }
   }
 
   const creem = await revenuePool.query(
@@ -312,6 +326,26 @@ async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRan
     }));
   }
 
+  const hanfu = await hanfuPayTotals();
+  if (hanfu) {
+    warnings.push(...hanfuPayWarnings(hanfu));
+    const rate = getFxRate("CNY", reportingCurrency);
+    if (rate === null) warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; HanfuPay rows do not have normalized values.`);
+    for (const row of await hanfuPayOrders(start)) {
+      entries.push(createRevenueEntryRow({
+        receivedAt: row.paid_at,
+        provider: "HanfuPay",
+        channel: row.channel,
+        amount: Number(row.net_cents) / 100,
+        currency: "CNY",
+        normalizedRate: rate,
+        reportingCurrency,
+        note: row.trade_no,
+        sourceId: row.trade_no,
+      }));
+    }
+  }
+
   const creem = await revenuePool.query(
     `
       select
@@ -480,6 +514,21 @@ const getLocalTotals = singleFlight(async (reportingCurrency) => {
     todayRevenue += (Number(yizhifuRow.today_revenue ?? 0) + yizhifuAdjustmentTodayRevenue) * yizhifuRate;
   }
 
+  const hanfu = await hanfuPayTotals();
+  const countWarnings = hanfuPayWarnings(hanfu);
+  if (hanfu) {
+    warnings.push(...countWarnings);
+    transactionCount += Number(hanfu.paid_orders);
+    hasAnyData = true;
+    const rate = getFxRate("CNY", reportingCurrency);
+    if (rate === null) {
+      warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; HanfuPay is excluded from aggregate revenue.`);
+    } else {
+      totalRevenue += Number(hanfu.total) * rate;
+      todayRevenue += Number(hanfu.today) * rate;
+    }
+  }
+
   const creem = await revenuePool.query(`
     select
       currency,
@@ -540,7 +589,7 @@ const getLocalTotals = singleFlight(async (reportingCurrency) => {
     todayRevenue += Number(row.today_revenue ?? 0) * rate;
   }
 
-  return { totalRevenue, todayRevenue, transactionCount, customerCount, hasAnyData, warnings };
+  return { totalRevenue, todayRevenue, transactionCount, customerCount, hasAnyData, warnings, countWarnings };
 });
 
 // Sub2API contributes profit only. A slow upstream or missing exchange
@@ -572,6 +621,46 @@ const getRevenueTotals = singleFlight(async (reportingCurrency) => {
     warnings,
   };
 });
+
+export async function queryHanfuPayMetric({ dataSource, metric, query }) {
+  const totals = await hanfuPayTotals();
+  const warnings = totals ? hanfuPayWarnings(totals) : ["HanfuPay is not configured"];
+  const meta = { dataSource, metric, unit: metric.unit, freshness: warnings.length ? "stale" : "cached",
+    warnings, generatedAt: totals?.last_success_at ?? new Date().toISOString() };
+  const timestamp = { key: "timestamp", label: "Time", type: "time" };
+  const value = { key: "value", label: metric.name, type: "number", format: metric.format, unit: metric.unit };
+  if (metric.key === "hanfupay_revenue_trend") {
+    const rows = totals ? await hanfuPayDaily(getDailyRangeWindow(query.timeRange).start) : [];
+    return { columns: [timestamp, value], meta,
+      rows: rows.map(row => ({ timestamp: row.paid_at.getTime() / 1000, value: Number(row.money) })) };
+  }
+  if (metric.key === "hanfupay_recent_orders") {
+    const orders = totals ? await hanfuPayOrders(getRangeWindow(query.timeRange).start, true) : [];
+    return {
+      columns: [
+        { key: "paid_at", label: "Paid At", type: "time" },
+        { key: "channel", label: "Channel", type: "string" },
+        { key: "trade_no", label: "HanfuPay Trade No", type: "string" },
+        { key: "amount", label: "Order Amount", type: "number", unit: "CNY" },
+        { key: "refunded", label: "Refunded Amount", type: "number", format: "currency", unit: "CNY" },
+        { key: "value", label: "Net Amount", type: "number", format: "currency", unit: "CNY" },
+      ],
+      rows: orders.map(row => ({ paid_at: Math.floor(row.paid_at.getTime() / 1000), channel: row.channel,
+        trade_no: row.trade_no, amount: Number(row.amount_cents) / 100, refunded: Number(row.refunded_cents) / 100,
+        value: Number(row.net_cents) / 100 })),
+      meta,
+    };
+  }
+  const field = {
+    hanfupay_today_revenue: "today",
+    hanfupay_total_revenue: "total",
+    hanfupay_total_orders: "paid_orders",
+    hanfupay_refunds: "refunds",
+  }[metric.key];
+  if (!field) throw Object.assign(new Error("Unknown HanfuPay metric"), { status: 400 });
+  return { columns: [timestamp, value], meta, rows: totals ?
+    [{ timestamp: Math.floor(Date.now() / 1000), value: Number(totals[field]) }] : [] };
+}
 
 function addRowsToBuckets({ rows, seriesName, stepSeconds, rate, seriesBuckets, totalBuckets }) {
   for (const row of rows) {

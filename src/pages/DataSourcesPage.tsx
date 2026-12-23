@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   RefreshCw,
   RotateCw,
+  Settings2,
 } from "lucide-react";
 import type { DataSource } from "../domain/types";
 import { sourceReport, syncActions, type Report } from "../lib/connectors";
@@ -17,6 +18,7 @@ import { boards } from "../lib/panels";
 import { href, useResource, useWorkspace } from "../lib/workspace";
 import { Busy, Confirm, Empty, ErrorLine, Heading, IconButton, Mark, SearchField, Spinner } from "../ui/common";
 import { MetricList } from "../ui/MetricList";
+import { HanfuPaySettings } from "../ui/HanfuPaySettings";
 import "../styles/workspace.css";
 
 export default function DataSourcesPage() {
@@ -141,6 +143,13 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
   const report = useResource(() => sourceReport(source, admin), source.id);
   const { value, error } = report;
   const [confirm, setConfirm] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const hanfu = value?.hanfuPay;
+  useEffect(() => {
+    if (!hanfu?.scheduler.enabled || editing || confirm || report.loading) return;
+    const timer = window.setTimeout(report.reload, 60000);
+    return () => window.clearTimeout(timer);
+  }, [hanfu, editing, confirm, report.loading]);
   const sync = syncActions[source.kind];
   const dashboards = boards(data).filter(
     (d) => d.dataSourceId === source.id || d.panels.some((p) => p.query.dataSourceId === source.id),
@@ -181,13 +190,23 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
             >
               <RefreshCw className={report.loading ? "spin" : ""} />
             </IconButton>
+            {admin && hanfu && (
+              <button
+                className={hanfu.configured ? "btn" : "btn primary"}
+                disabled={report.loading || hanfu.keyStorage === "unavailable"}
+                onClick={() => setEditing(true)}
+              >
+                <Settings2 />
+                {hanfu.configured ? l("连接设置", "Edit connection") : l("配置汉付 Pay", "Configure HanfuPay")}
+              </button>
+            )}
             {admin && sync && value?.configured && (
               <button className="btn" onClick={() => setConfirm(true)}>
                 <RotateCw />
                 {l("立即同步", "Sync now")}
               </button>
             )}
-            {target && (
+            {target && !(hanfu && !hanfu.configured) && (
               <a className="btn primary" href={target}>
                 {source.kind === "manual"
                   ? l("手动收入", "Open ledger")
@@ -266,6 +285,12 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
             ) : (
               <>
                 <dl className="facts">
+                  {admin && hanfu?.pid && (
+                    <div>
+                      <dt>{l("商户号", "Merchant ID")}</dt>
+                      <dd>{hanfu.pid}</dd>
+                    </div>
+                  )}
                   {value.scheduler && (
                     <div>
                       <dt>{l("定时同步", "Scheduled sync")}</dt>
@@ -291,6 +316,16 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
                     </div>
                   ))}
                 </dl>
+                {hanfu && !hanfu.configured && (
+                  <p className="explain">
+                    {admin
+                      ? l(
+                          "填写商户号、商户私钥和平台公钥，验证后即可将汉付订单计入总收入。",
+                          "Enter your merchant ID, merchant private key and platform public key to include HanfuPay in total revenue.",
+                        )
+                      : l("请管理员配置汉付 Pay。", "Ask an admin to configure HanfuPay.")}
+                  </p>
+                )}
                 <ErrorLine text={value.scheduler?.lastError || value.warning || undefined} />
                 {source.kind === "analytics" && !admin && (
                   <p className="explain">
@@ -328,6 +363,9 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
             </dl>
           </section>
         </div>
+      )}
+      {admin && hanfu && editing && (
+        <HanfuPaySettings status={hanfu} close={() => setEditing(false)} reload={report.reload} />
       )}
       {sync && confirm && (
         <Confirm

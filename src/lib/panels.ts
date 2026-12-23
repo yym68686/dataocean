@@ -38,7 +38,7 @@ export function panelFor(metric: MetricDefinition, data: AppData, dashboard?: Da
 }
 
 export function rangesFor(key: string, zh: boolean): { value: TimeRange; label: string }[] {
-  const isDaily = /^(aggregate|sub2api|nl2pcb)_/.test(key) && key.endsWith("_trend");
+  const isDaily = /^(aggregate|sub2api|nl2pcb|hanfupay)_/.test(key) && key.endsWith("_trend");
   const items: { value: TimeRange; label: string }[] = [];
   if (!isDaily)
     items.push({ value: "1h", label: zh ? "1 小时" : "1h" }, { value: "1d", label: zh ? "24 小时" : "24h" });
@@ -58,6 +58,7 @@ export const plotColors = [
   "var(--plot4)",
   "var(--plot5)",
   "var(--plot6)",
+  "var(--plot7)",
 ];
 export type Point = { time: number; value: number };
 export type Series = { name: string; color: string; points: Point[] };
@@ -66,7 +67,10 @@ export function makeSeries(rows: { [key: string]: unknown }[], fallback: string,
   const groups = new Map<string, Point[]>();
   // Keep providers visually identifiable when the API changes row order.
   const colors = new Map(
-    ["Total", "Yizhifu", "Creem", "Zhupay", "Manual", "Sub2API"].map((name, i) => [name, plotColors[i]]),
+    ["Total", "Yizhifu", "Creem", "Zhupay", "Manual", "Sub2API", "HanfuPay"].map((name, i) => [
+      name,
+      plotColors[i],
+    ]),
   );
   for (const row of rows) {
     const time = Number(row.timestamp);

@@ -26,7 +26,7 @@ export function Records({ panel, board }: RecordsProps) {
   const [range, setRange] = useState<ChartSpec["query"]["timeRange"]>();
   const key = panel.query.metric;
   const timeRange = range ?? panel.query.timeRange;
-  const controls = key === "aggregate_revenue_entries" && (
+  const controls = ["aggregate_revenue_entries", "hanfupay_recent_orders"].includes(key) && (
     <Select
       label={l("明细时间范围", "Record period")}
       value={timeRange}
@@ -48,7 +48,12 @@ function RecordsResult({ panel, board, controls }: RecordsProps & { controls: Re
   const [page, setPage] = useState(0);
   const size = 10;
   const rows =
-    result?.rows.filter((row) => rowMatches(row, term) || tx(String(row.provider)).includes(term.trim())) ?? [];
+    result?.rows.filter(
+      (row) =>
+        rowMatches(row, term) ||
+        tx(String(row.provider)).includes(term.trim()) ||
+        tx(String(row.channel ?? "")).includes(term.trim()),
+    ) ?? [];
   if (order.key)
     rows.sort((a, b) => {
       const x = a[order.key],
@@ -157,6 +162,8 @@ function RecordTable({
   function cell(col: QueryColumn, row: QueryRow) {
     const raw = row[col.key];
     if (raw == null || raw === "") return <span className="muted">—</span>;
+    if (col.key === "channel" && (row.provider === "HanfuPay" || result.meta.dataSource?.kind === "hanfupay"))
+      return tx(String(raw));
     if (col.key === "provider")
       return (
         <span className="row">

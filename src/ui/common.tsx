@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleAlert,
   Copy,
+  CreditCard,
   Database,
   FilePenLine,
   Globe2,
@@ -386,6 +387,7 @@ export function Pagination({
 const marks: Record<string, LucideIcon> = {
   zhupay: Wallet,
   yizhifu: HandCoins,
+  hanfupay: CreditCard,
   manual: PencilLine,
   creem: Orbit,
   sub2api: Radio,

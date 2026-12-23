@@ -5,6 +5,7 @@ coverage
 
 .git
 .gitignore
+.dataocean
 
 *.log
 npm-debug.log*

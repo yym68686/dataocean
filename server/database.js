@@ -104,6 +104,35 @@ export async function migrateDatabase() {
       created_at timestamptz not null default now()
     );
 
+    create table if not exists hanfupay_settings (
+      singleton boolean primary key default true check (singleton),
+      pid text not null,
+      sealed_keys bytea not null,
+      revision uuid not null,
+      sync_enabled boolean not null,
+      history_offset bigint not null default 0 check (history_offset >= 0),
+      last_full_sync_at timestamptz,
+      last_success_at timestamptz,
+      last_error text,
+      updated_at timestamptz not null default now()
+    );
+
+    create table if not exists hanfupay_orders (
+      pid text not null,
+      trade_no text not null,
+      channel text not null,
+      status smallint not null check (status between 0 and 4),
+      paid_at timestamptz,
+      amount_cents bigint not null check (amount_cents >= 0),
+      refunded_cents bigint not null check (refunded_cents between 0 and amount_cents),
+      net_cents bigint generated always as
+        (case when status = 1 then amount_cents - refunded_cents else 0 end) stored,
+      primary key (pid, trade_no),
+      check (status <> 1 or paid_at is not null)
+    );
+    create index if not exists hanfupay_orders_paid_idx on hanfupay_orders (pid, paid_at desc)
+      where status in (1, 2);
+
     create table if not exists zhupay_merchant_snapshots (
       id bigserial primary key,
       captured_at timestamptz not null default now(),
@@ -628,6 +657,17 @@ function mergeDefaultStateResources(state) {
     defaultAppState.dataSources,
   );
   const metrics = mergeDefaultsById(Array.isArray(state.metrics) ? state.metrics : defaultAppState.metrics, defaultAppState.metrics);
+  // Replace only the old built-in channel lists. Custom explanations and
+  // the layout of an existing workspace belong to its owner.
+  const entries = metrics.items.find((item) => item?.id === "metric-aggregate-revenue-entries");
+  if ([
+    "Latest revenue entries from Zhupay, Creem, and manual income channels.",
+    "Latest revenue entries from Zhupay, Creem, manual income, and Sub2API earnings channels.",
+    "Latest revenue entries from Zhupay, Yizhifu, Creem, manual income, and Sub2API earnings channels.",
+  ].includes(entries?.description)) {
+    entries.description = defaultAppState.metrics.find((item) => item.id === entries.id).description;
+    changed = true;
+  }
   const alerts = mergeDefaultsById(Array.isArray(state.alerts) ? state.alerts : defaultAppState.alerts, defaultAppState.alerts);
   const templates = mergeDefaultsById(
     Array.isArray(state.templates) ? state.templates : defaultAppState.templates,
@@ -669,11 +709,21 @@ function reconcileDefaultDashboardUpdates(items) {
   let changed = false;
   const defaultPanelIds = new Set(commandCenterDefault.panels.map((panel) => panel.id));
   const reconciled = items.map((dashboard) => {
-    if (dashboard?.id !== commandCenterDefault.id || dashboard.defaultTimeRange !== "1m") {
+    if (dashboard?.id !== commandCenterDefault.id) {
       return dashboard;
     }
 
     const panels = Array.isArray(dashboard.panels) ? dashboard.panels : [];
+    const trend = panels.find((panel) => panel?.id === "panel-aggregate-revenue-trend");
+    if ([
+      "Daily Zhupay, Creem, Manual, and normalized total revenue.",
+      "Daily Zhupay, Creem, Manual, Sub2API, and normalized total revenue.",
+      "Daily Zhupay, Yizhifu, Creem, Manual, Sub2API, and normalized total revenue.",
+    ].includes(trend?.description)) {
+      trend.description = commandCenterDefault.panels.find((panel) => panel.id === trend.id).description;
+      changed = true;
+    }
+    if (dashboard.defaultTimeRange !== "1m") return dashboard;
     const hasDefaultPanels = panels.length === defaultPanelIds.size
       && panels.every((panel) => defaultPanelIds.has(panel?.id));
     if (!hasDefaultPanels) {

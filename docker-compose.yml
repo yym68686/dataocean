@@ -54,6 +54,8 @@ services:
       DATAOCEAN_DEFAULT_PROJECT_NAME: ${DATAOCEAN_DEFAULT_PROJECT_NAME:-Uni API Web}
       DATAOCEAN_PUBLIC_WRITE_KEY: ${DATAOCEAN_PUBLIC_WRITE_KEY:-}
       DATAOCEAN_SERVER_KEY: ${DATAOCEAN_SERVER_KEY:-}
+    volumes:
+      - connector_keys:/app/.dataocean
     ports:
       - "${DATAOCEAN_PORT:-8080}:80"
     restart: unless-stopped
@@ -75,3 +77,4 @@ services:
 
 volumes:
   dataocean_postgres:
+  connector_keys:

@@ -48,6 +48,7 @@ const enumText = {
       analytics: "应用分析",
       zhupay: "Zhupay",
       yizhifu: "易支付",
+      hanfupay: "汉付 Pay",
       creem: "Creem",
       sub2api: "Sub2API",
       nl2pcb: "NL2PCB",
@@ -344,6 +345,23 @@ const entityZh: Record<string, string> = {
   Manual: "手动",
   Zhupay: "Zhupay",
   Yizhifu: "易支付",
+  HanfuPay: "汉付 Pay",
+  "HanfuPay Trade No": "汉付订单号",
+  "HanfuPay Revenue": "汉付 Pay 收入",
+  "Direct merchant connection for Alipay and WeChat Pay orders, net of refunds.":
+    "直连汉付商户，汇总支付宝和微信支付订单，扣除已退款金额。",
+  "HanfuPay net revenue, refunds and order details.": "汉付 Pay 的净收入、退款与订单明细。",
+  "Net Revenue": "净收入",
+  "Paid Orders": "实收订单数",
+  "Recent Orders": "最近订单",
+  "Paid HanfuPay orders less refunds, excluding frozen orders.": "已支付订单扣除退款后的收入，不含冻结订单。",
+  "Net HanfuPay revenue paid today in Shanghai time.": "按北京时间统计今日汉付净收入。",
+  "Paid HanfuPay orders with a positive net amount.": "扣除退款后仍有收入的汉付订单数。",
+  "Total confirmed partial and full refunds.": "已确认的部分退款和全额退款总额。",
+  "Daily HanfuPay net revenue by payment date.": "按支付日统计的汉付每日净收入。",
+  "Latest 200 paid and refunded HanfuPay orders.": "所选时间内最近 200 笔已付款及退款订单。",
+  alipay: "支付宝",
+  wxpay: "微信支付",
   Creem: "Creem",
   Sub2API: "Sub2API",
   NL2PCB: "NL2PCB",
@@ -373,6 +391,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
         return "";
       }
       if (text === "Command Center" && locale === "en") return "Revenue overview";
+      if (text === "alipay" && locale === "en") return "Alipay";
+      if (text === "wxpay" && locale === "en") return "WeChat Pay";
       return locale === "zh" ? (entityZh[text] ?? text) : text;
     };
     const te = (group: string, rawValue?: string | null) => {

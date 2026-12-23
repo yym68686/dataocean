@@ -46,6 +46,7 @@
   --plot4: #9e80c7;
   --plot5: #e4b642;
   --plot6: #63bccc;
+  --plot7: #cb5184;
   color-scheme: light;
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
@@ -82,6 +83,7 @@
   --plot3: #8dbdff;
   --plot4: #ba9bec;
   --plot5: #f4c34c;
+  --plot7: #f684af;
   --shadow: 0 12px 45px #020a0d55, 0 2px 6px #06131042;
 }
 * {
@@ -537,6 +539,10 @@ a.btn:not(.primary):hover {
 .mark svg {
   width: 21px;
   height: 21px;
+}
+.mark[data-kind="hanfupay"] {
+  color: var(--plot7);
+  background: var(--rose);
 }
 .mark[data-kind="nl2pcb"],
 .mark[data-kind="creem"] {

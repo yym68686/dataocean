@@ -11,6 +11,28 @@ import type {
 } from "../domain/types";
 
 const TOKEN_STORAGE_KEY = "dataocean-session-token";
+export type HanfuPaySettings = {
+  pid: string;
+  merchantPrivateKey: string;
+  platformPublicKey: string;
+  syncEnabled: boolean;
+  revision?: string;
+};
+
+export type HanfuPayStatus = {
+  configured: boolean;
+  keyStorage?: "ready" | "uninitialized" | "unavailable";
+  pid?: string;
+  revision?: string;
+  scheduler: { enabled: boolean; running: boolean; lastError: string | null };
+  lastSyncAt: string | null;
+  lastFullSyncAt: string | null;
+  historyPending: boolean;
+  paidOrders: number;
+  netCny: number;
+};
+
+type HanfuPaySync = { ok: boolean; syncedOrders: number; moreHistory: boolean };
 let analyticsStatusRequest: Promise<AnalyticsStatusResponse> | undefined;
 
 export type AuthResponse = {
@@ -218,6 +240,30 @@ export const apiClient = {
 
   syncYizhifu() {
     return request<{ ok: boolean; syncedOrders: number }>("/api/connectors/yizhifu/sync", { method: "POST" });
+  },
+
+  getHanfuPayStatus() {
+    return request<HanfuPayStatus>("/api/connectors/hanfupay/status", { cache: "no-store" });
+  },
+
+  testHanfuPay(input: HanfuPaySettings) {
+    return request<{ ok: boolean }>("/api/connectors/hanfupay/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+      redirect: "error",
+    });
+  },
+
+  saveHanfuPay(input: HanfuPaySettings) {
+    return request<HanfuPaySync>("/api/connectors/hanfupay/settings", {
+      method: "PUT",
+      body: JSON.stringify(input),
+      redirect: "error",
+    });
+  },
+
+  syncHanfuPay() {
+    return request<HanfuPaySync>("/api/connectors/hanfupay/sync", { method: "POST" });
   },
 
   async getZhupayStatus() {

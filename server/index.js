@@ -19,7 +19,9 @@ import {
   queryManualRevenueMetric,
   updateManualRevenueEntry,
 } from "./manualRevenue.js";
-import { queryRevenueMetric } from "./revenue.js";
+import { queryHanfuPayMetric, queryRevenueMetric } from "./revenue.js";
+import { hanfuPay } from "./hanfupay.js";
+import { HanfuPayError } from "./hanfupay-api.js";
 import {
   getSub2ApiStatus,
   querySub2ApiMetric,
@@ -91,7 +93,7 @@ app.disable("x-powered-by");
 app.use(express.json({
   limit: "2mb",
   verify: (req, _res, buffer) => {
-    req.rawBody = buffer.toString("utf8");
+    if (!req.path.startsWith("/api/connectors/hanfupay/")) req.rawBody = buffer.toString("utf8");
   },
 }));
 app.use((req, res, next) => {
@@ -144,6 +146,10 @@ const apiSpec = {
     "GET /api/connectors/yizhifu/summary",
     "GET /api/connectors/yizhifu/orders",
     "GET /api/connectors/yizhifu/notify",
+    "GET /api/connectors/hanfupay/status",
+    "POST /api/connectors/hanfupay/test",
+    "PUT /api/connectors/hanfupay/settings",
+    "POST /api/connectors/hanfupay/sync",
     "GET /api/connectors/creem/status",
     "POST /api/connectors/creem/sync",
     "GET /api/connectors/creem/scheduler",
@@ -402,6 +408,11 @@ app.post("/api/query/panel", requireAuth, asyncRoute(async (req, res) => {
     return;
   }
 
+  if (dataSource.kind === "hanfupay") {
+    res.json(await queryHanfuPayMetric({ dataSource, metric, query: panel.query }));
+    return;
+  }
+
   if (dataSource.kind === "creem") {
     res.json(await queryCreemMetric({ dataSource, metric, query: panel.query }));
     return;
@@ -490,6 +501,26 @@ app.post("/api/connectors/yizhifu/sync", requireAuth, requireAdmin, asyncRoute(a
 app.get("/api/connectors/yizhifu/notify", asyncRoute(async (req, res) => {
   await handleYizhifuNotify(req.query);
   res.type("text/plain").send("success");
+}));
+
+app.use("/api/connectors/hanfupay", (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
+app.get("/api/connectors/hanfupay/status", requireAuth, asyncRoute(async (req, res) => {
+  const admin = req.auth.user.role === "admin" && req.auth.apiKeyScope !== "user";
+  res.json(await hanfuPay.status(admin));
+}));
+app.post("/api/connectors/hanfupay/test", requireAuth, requireAdmin, asyncRoute(async (req, res) => {
+  assertObject(req.body);
+  res.json(await hanfuPay.check(req.body));
+}));
+app.put("/api/connectors/hanfupay/settings", requireAuth, requireAdmin, asyncRoute(async (req, res) => {
+  assertObject(req.body);
+  res.json(await hanfuPay.save(req.body, req.auth.user.id));
+}));
+app.post("/api/connectors/hanfupay/sync", requireAuth, requireAdmin, asyncRoute(async (_req, res) => {
+  res.json(await hanfuPay.sync());
 }));
 
 app.get("/api/connectors/creem/status", requireAuth, asyncRoute(async (_req, res) => {
@@ -619,8 +650,14 @@ app.use((req, res) => {
   res.status(404).json({ error: { message: "Not found" } });
 });
 
-app.use((error, _req, res, _next) => {
+app.use((error, req, res, _next) => {
   const status = Number(error.status ?? 500);
+  if (req.path.toLowerCase().startsWith("/api/connectors/hanfupay/")) {
+    const message = error instanceof HanfuPayError ? error.message :
+      status < 500 ? "Invalid HanfuPay request" : "HanfuPay synchronization failed";
+    res.status(status).set("Cache-Control", "no-store").json({ error: { message } });
+    return;
+  }
   if (status >= 500) {
     console.error(error);
   }
@@ -638,6 +675,7 @@ app.listen(port, "0.0.0.0", () => {
   console.log(`DataOcean API listening on ${port}`);
   startZhupayScheduler();
   startYizhifuScheduler();
+  hanfuPay.start();
   startCreemScheduler();
   startNl2PcbScheduler();
 });

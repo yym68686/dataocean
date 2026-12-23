@@ -1,4 +1,29 @@
+const hanfuMessages: Record<string, string> = {
+  "HanfuPay history is still loading":
+    "历史订单尚未同步完，当前收入仅包含已同步的部分。可继续手动同步或等待定时同步。",
+  "HanfuPay automatic sync is off": "汉付 Pay 已关闭定时同步，统计仅包含上次同步的数据。",
+  "HanfuPay is not configured": "请管理员在数据源中配置汉付 Pay。",
+  "HanfuPay settings changed. Reopen settings": "连接设置已被修改，请刷新页面后重试。",
+  "Invalid HanfuPay merchant ID": "商户号应为 1 至 18 位数字，不能以 0 开头。",
+  "Invalid HanfuPay merchant private key": "商户私钥格式无效，请粘贴完整的 RSA 私钥，至少 2048 位。",
+  "Invalid HanfuPay platform public key": "平台公钥格式无效，请粘贴汉付提供的 RSA 平台公钥，至少 2048 位。",
+  "Enter both HanfuPay keys for this merchant": "首次配置或更换商户时，请同时填写商户私钥和平台公钥。",
+  "HanfuPay saved keys unavailable. Enter both keys again": "无法读取已保存的密钥，请重新填写商户私钥和平台公钥。",
+  "HanfuPay key storage unavailable": "保存密钥失败，请检查服务器的持久化存储。",
+  "Invalid HanfuPay response signature": "汉付返回的数据未通过验签，请确认填写的是平台公钥。",
+  "HanfuPay rejected the merchant request": "汉付拒绝了查询请求，请检查商户号、商户私钥和接口权限。",
+  "HanfuPay merchant mismatch": "返回的订单或商户资料与当前商户号不符。",
+  "HanfuPay merchant is not active": "商户尚未启用，请在汉付后台检查商户状态。",
+  "HanfuPay connection failed": "无法连接汉付，请稍后重试。",
+  "HanfuPay merchant request failed": "汉付商户接口暂时不可用，请稍后重试。",
+  "HanfuPay synchronization failed": "汉付同步失败，请稍后重试。",
+  "Expired HanfuPay response": "汉付响应已过期，请检查服务器时间。",
+  "HanfuPay pagination stalled": "汉付返回了重复的订单页，请稍后重试。",
+};
+
 export function describeIssue(message: string, zh: boolean): string {
+  if (zh && Object.hasOwn(hanfuMessages, message)) return hanfuMessages[message];
+  if (zh && message.startsWith("Invalid HanfuPay")) return "汉付返回的订单数据格式异常，本次更新未保存。";
   const fx = message.match(/^Missing DATAOCEAN_FX_([A-Z0-9]+)_TO_([A-Z0-9]+);\s*(\S+)?/);
   if (fx) {
     const [, from, to, name] = fx;

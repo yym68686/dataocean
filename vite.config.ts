@@ -10,6 +10,7 @@ export default defineConfig(({ mode }) => {
     build: { assetsDir: "assets/ui" },
     server: {
       port: 5173,
+      fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.dataocean/**"] },
       proxy: { "/api": "http://127.0.0.1:" + port },
     },
   };

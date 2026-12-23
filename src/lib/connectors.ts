@@ -1,7 +1,9 @@
-import { apiClient } from "../api/client";
+import { apiClient, type HanfuPayStatus } from "../api/client";
+import { rawCurrency } from "./format";
 import type { DataSource } from "../domain/types";
 
 export type Report = {
+  hanfuPay?: HanfuPayStatus;
   configured?: boolean;
   scheduler?: { enabled: boolean; lastError: string | null };
   warning?: string | null;
@@ -33,6 +35,27 @@ export async function sourceReport(source: DataSource, admin: boolean): Promise<
           ? [
               ["Project", project.name],
               ["Events", project.eventCount],
+            ]
+          : [],
+      };
+    }
+    case "hanfupay": {
+      const info = await apiClient.getHanfuPayStatus();
+      return {
+        hanfuPay: info,
+        configured: info.configured,
+        updated: info.lastSyncAt,
+        scheduler: info.configured ? info.scheduler : undefined,
+        warning:
+          info.keyStorage === "unavailable"
+            ? "HanfuPay key storage unavailable"
+            : info.historyPending
+              ? "HanfuPay history is still loading"
+              : null,
+        values: info.configured
+          ? [
+              ["Paid Orders", info.paidOrders],
+              ["Net Revenue", rawCurrency(info.netCny, "CNY", "en-US")],
             ]
           : [],
       };
@@ -105,6 +128,7 @@ export async function sourceReport(source: DataSource, admin: boolean): Promise<
 }
 
 export const syncActions: Partial<Record<DataSource["kind"], () => Promise<{ ok: boolean }>>> = {
+  hanfupay: apiClient.syncHanfuPay,
   zhupay: apiClient.syncZhupay,
   yizhifu: apiClient.syncYizhifu,
   sub2api: apiClient.syncSub2Api,
