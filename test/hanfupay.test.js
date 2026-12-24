@@ -308,11 +308,11 @@ test(
       );
     });
     const client = createHanfuPayConnector(connectorVault(dir));
-    const ask = async (key) => {
+    const ask = async (key, moneyPrecision) => {
       const handler = key.startsWith("hanfupay_") ? queryHanfuPayMetric : queryRevenueMetric;
       const metric = defaultAppState.metrics.find((item) => item.key === key);
       const dataSource = defaultAppState.dataSources.find((item) => item.id === metric.dataSourceId);
-      return handler({ dataSource, metric, query: { timeRange: "1m" } });
+      return handler({ dataSource, metric, query: { timeRange: "1m", moneyPrecision } });
     };
     const value = async (key) => (await ask(key)).rows[0]?.value;
     assert.equal((await client.status()).configured, false);
@@ -454,5 +454,26 @@ test(
     assert.equal(await value("aggregate_total_revenue"), 44);
     assert.deepEqual(pages.at(-1), ["orders", 5, "GET"]);
     assert.ok(pages.every(([act]) => act === "orders"));
+
+    await t.test("display currency conversion preserves HanfuPay cents across summaries, trends and entries", async () => {
+      const rate = 0.146172;
+      process.env.DATAOCEAN_FX_CNY_TO_USD = String(rate);
+      process.env.DATAOCEAN_REPORTING_CURRENCY = "USD";
+      const cnyCents = (usd) => Math.round((usd / rate) * 100);
+      for (const key of ["aggregate_total_revenue", "aggregate_today_revenue"]) {
+        // Simultaneous requests may share the same underlying calculation.
+        const [legacy, display] = await Promise.all([ask(key), ask(key, "full")]);
+        assert.equal(legacy.rows[0].value, 6.43);
+        assert.equal(cnyCents(display.rows[0].value), 4400);
+      }
+      const series = (await ask("aggregate_revenue_trend", "full")).rows;
+      assert.deepEqual(series.map((r) => [r.series, cnyCents(r.value)]), [["HanfuPay", 4400], ["Total", 4400]]);
+      const detail = (await ask("aggregate_revenue_entries", "full")).rows;
+      assert.equal(detail.length, 2);
+      for (const row of detail) assert.equal(cnyCents(row.normalized_value), row.amount * 100);
+      assert.deepEqual((await ask("aggregate_revenue_entries")).rows.map(r => r.normalized_value).sort(), [0.58, 5.85]);
+      delete process.env.DATAOCEAN_FX_CNY_TO_USD;
+      assert.equal((await ask("aggregate_revenue_entries", "full")).rows[0].normalized_value, undefined);
+    });
   },
 );

@@ -117,6 +117,9 @@ renders summaries, interactive SVG charts and tables from those results.
 The channel chart reuses the daily trend response. Its shares exclude the
 precomputed Total series. Missing conversions remain visible as unavailable
 amounts. The original payment currency is preserved in ledger and CSV views.
+Dashboard requests use `query.moneyPrecision = "full"` for aggregate revenue
+so daily sums and display currency conversion happen before rounding. Other
+requests, including alert checks, still receive two-decimal reporting amounts.
 
 ## API Surface
 

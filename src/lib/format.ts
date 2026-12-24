@@ -92,6 +92,8 @@ export function rowMatches(row: QueryRow, term: string) {
 }
 
 export function exportRecords(columns: QueryColumn[], rows: QueryRow[], options: CurrencyFormatOptions) {
+  // Match the table's decimal rounding, including half-cent FX amounts.
+  const decimal = new Intl.NumberFormat("en-US", { useGrouping: false, maximumFractionDigits: 2 });
   const convert = (c: QueryColumn) =>
     c.format === "currency" && !(c.key === "value" && columns.some((col) => col.key === "currency"));
   const labels = columns.map((c) => {
@@ -113,7 +115,7 @@ export function exportRecords(columns: QueryColumn[], rows: QueryRow[], options:
             : "";
         }
         if (convert(col))
-          return Number(convertMetricValue(Number(raw), "currency", col.unit, options).value.toFixed(2));
+          return Number(decimal.format(convertMetricValue(Number(raw), "currency", col.unit, options).value));
         return raw;
       }),
     ),

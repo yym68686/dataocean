@@ -97,7 +97,7 @@ export function splitRevenue(series: Series[]) {
       value: s.points.reduce((sum, point) => sum + point.value, 0),
     }))
     .sort((a, b) => b.value - a.value);
-  // The API rounds each provider and the combined daily value separately.
+  // Older responses may have rounded provider and total amounts separately.
   const sum = parts.reduce((sum, part) => sum + part.value, 0);
   const reported = total?.points.reduce((sum, point) => sum + point.value, 0) ?? sum;
   return { total, parts, sum, reported };

@@ -12,17 +12,20 @@ import { getZhupaySchedulerStatus } from "./zhupay.js";
 import { hanfuPayDaily, hanfuPayOrders, hanfuPayTotals, hanfuPayWarnings } from "./hanfupay.js";
 
 export async function queryRevenueMetric({ dataSource, metric, query }) {
+  // The dashboard may convert the result again or sum daily amounts.
+  // Round only on display there. Existing API clients and thresholds keep cents.
+  const money = query?.moneyPrecision === "full" ? (amount) => amount : roundMoney;
   if (metric.key === "aggregate_revenue_trend") {
-    return createAggregateRevenueTrendResult({ dataSource, metric, timeRange: query.timeRange });
+    return createAggregateRevenueTrendResult({ dataSource, metric, timeRange: query.timeRange, money });
   }
   if (metric.key === "aggregate_revenue_entries") {
-    return createAggregateRevenueEntriesResult({ dataSource, metric, timeRange: query.timeRange });
+    return createAggregateRevenueEntriesResult({ dataSource, metric, timeRange: query.timeRange, money });
   }
 
-  return createAggregateKpiResult({ dataSource, metric });
+  return createAggregateKpiResult({ dataSource, metric, money });
 }
 
-async function createAggregateKpiResult({ dataSource, metric }) {
+async function createAggregateKpiResult({ dataSource, metric, money }) {
   const reportingCurrency = getReportingCurrency();
   const isCount = metric.key === "aggregate_transaction_count" || metric.key === "aggregate_customer_count";
   const totals = isCount ? await getLocalTotals(reportingCurrency) : await getRevenueTotals(reportingCurrency);
@@ -49,7 +52,7 @@ async function createAggregateKpiResult({ dataSource, metric }) {
   if (totals.hasAnyData) {
     rows.push({
       timestamp: Math.floor(Date.now() / 1000),
-      value,
+      value: isCount ? value : money(value),
     });
   }
 
@@ -64,7 +67,7 @@ async function createAggregateKpiResult({ dataSource, metric }) {
   };
 }
 
-async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange }) {
+async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange, money }) {
   const reportingCurrency = getReportingCurrency();
   const { start, stepSeconds } = getDailyRangeWindow(timeRange);
   const warnings = [];
@@ -217,8 +220,8 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
   }
 
   const rows = [
-    ...serializeSeriesBuckets(seriesBuckets),
-    ...serializeBuckets(totalBuckets, "Total"),
+    ...serializeSeriesBuckets(seriesBuckets, money),
+    ...serializeBuckets(totalBuckets, "Total", money),
   ];
   const totalRows = rows.filter((row) => row.series === "Total");
   const latest = Number(totalRows.at(-1)?.value ?? 0);
@@ -235,7 +238,7 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
   };
 }
 
-async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRange }) {
+async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRange, money }) {
   const reportingCurrency = getReportingCurrency();
   const { start } = getRangeWindow(timeRange);
   const warnings = [];
@@ -440,6 +443,9 @@ async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRan
     .filter((row) => row.received_at)
     .sort((left, right) => Number(right.received_at) - Number(left.received_at))
     .slice(0, 50);
+  for (const row of rows) {
+    if (row.normalized_value != null) row.normalized_value = money(row.normalized_value);
+  }
 
   return {
     columns: [
@@ -615,8 +621,8 @@ const getRevenueTotals = singleFlight(async (reportingCurrency) => {
   }
 
   return {
-    totalRevenue: roundMoney(totalRevenue),
-    todayRevenue: roundMoney(todayRevenue),
+    totalRevenue,
+    todayRevenue,
     hasAnyData,
     warnings,
   };
@@ -681,16 +687,16 @@ function addRowsToBuckets({ rows, seriesName, stepSeconds, rate, seriesBuckets, 
   }
 }
 
-function serializeSeriesBuckets(seriesBuckets) {
+function serializeSeriesBuckets(seriesBuckets, money) {
   return Array.from(seriesBuckets.values())
     .sort((left, right) => left.timestamp - right.timestamp || left.series.localeCompare(right.series))
-    .map((row) => ({ ...row, value: roundMoney(row.value) }));
+    .map((row) => ({ ...row, value: money(row.value) }));
 }
 
-function serializeBuckets(buckets, series) {
+function serializeBuckets(buckets, series, money) {
   return Array.from(buckets.entries())
     .sort(([a], [b]) => a - b)
-    .map(([timestamp, value]) => ({ timestamp, series, value: roundMoney(value) }));
+    .map(([timestamp, value]) => ({ timestamp, series, value: money(value) }));
 }
 
 function createRevenueEntryRow({ receivedAt, receivedAtDateOnly = false, provider, channel, amount, currency, normalizedRate, reportingCurrency, note, sourceId }) {
@@ -709,10 +715,10 @@ function createRevenueEntryRow({ receivedAt, receivedAtDateOnly = false, provide
     row.received_at_date_only = true;
   }
   if (normalizedRate !== null) {
-    row.normalized_value = roundMoney(value * normalizedRate);
+    row.normalized_value = value * normalizedRate;
   }
   if (row.currency === reportingCurrency && normalizedRate === null) {
-    row.normalized_value = roundMoney(value);
+    row.normalized_value = value;
   }
 
   return row;

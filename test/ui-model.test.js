@@ -42,6 +42,35 @@ test("project status shares a pending read, retries failures and resets between 
   assert.equal(calls, 4);
 });
 
+test("display precision is request-only and keeps the original currency through display and CSV", async (t) => {
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { localStorage: { getItem: () => null } },
+  });
+  t.after(() => {
+    delete globalThis.window;
+  });
+  const rate = 0.146172;
+  const options = { displayCurrency: "CNY", rates: { USD: { CNY: 1 / rate } } };
+  const panel = { query: { metric: "aggregate_today_revenue" } };
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    const query = JSON.parse(init.body).query;
+    sent.push(query);
+    return Response.json({ rows: [{ value: query.moneyPrecision === "full" ? 469.2 * rate : 68.58 }] });
+  });
+  const result = await apiClient.executePanel(panel, { moneyPrecision: "full" });
+  await apiClient.executePanel(panel);
+  assert.deepEqual(sent, [
+    { metric: "aggregate_today_revenue", moneyPrecision: "full" },
+    { metric: "aggregate_today_revenue" },
+  ]);
+  assert.equal(formatMetricValue(result.rows[0].value, "currency", "USD", "zh-CN", options), "¥469.20");
+  const columns = [{ key: "normalized_value", type: "number", format: "currency", unit: "USD" }];
+  assert.deepEqual(exportRecords(columns, [{ normalized_value: 6.9 * rate }], options), [["CNY"], [6.9]]);
+  assert.deepEqual(exportRecords(columns, [{ normalized_value: 1.005 }], {}), [["USD"], [1.01]]);
+});
+
 test("metric previews follow the source, renderer and cadence of shipped panels", () => {
   const state = { ...defaultAppState, dashboard: defaultAppState.dashboards[0] };
   for (const board of boards(state)) {

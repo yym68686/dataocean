@@ -196,10 +196,10 @@ export const apiClient = {
     return request<AcquisitionSummaryResponse>(`/api/analytics/acquisition${suffix}`);
   },
 
-  async executePanel(panel: ChartSpec) {
+  async executePanel(panel: ChartSpec, options?: { moneyPrecision: "full" }) {
     return request<QueryResult>("/api/query/panel", {
       method: "POST",
-      body: JSON.stringify(panel),
+      body: JSON.stringify(options ? { ...panel, query: { ...panel.query, ...options } } : panel),
     });
   },
 

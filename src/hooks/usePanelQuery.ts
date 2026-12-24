@@ -162,7 +162,7 @@ async function fetchPanelQuery(panel: ChartSpec, key: string) {
   }
 
   const promise = apiClient
-    .executePanel(panel)
+    .executePanel(panel, { moneyPrecision: "full" })
     .then((result) => {
       if (panelQueryCache.get(key)?.promise !== promise) return result;
       panelQueryCache.set(key, {
