@@ -59,12 +59,14 @@ export function Plot({
   const ref = useRef<HTMLDivElement>(null);
   const id = useId().replaceAll(":", "");
   const [width, resize] = useState(640);
+  const [availableHeight, setAvailableHeight] = useState(259);
   const [cursor, setCursor] = useState<number>();
   const gesture = useRef<{ id: number; start: number; before: Inspection; dragged: boolean } | null>(null);
   const dismissed = useRef<number | undefined>(undefined);
   const days = inspection?.days;
   const pinned = !!inspection?.selection.pinned;
-  const height = tall ? 410 : 259;
+  const fill = !!inspection && !tall;
+  const height = tall ? 410 : fill ? availableHeight : 259;
   const { times, min, max, ticks } = useMemo(() => {
     const points = series.flatMap((s) => s.points);
     return {
@@ -75,12 +77,13 @@ export function Plot({
   useEffect(() => {
     const box = ref.current;
     if (!box) return;
-    const observer = new ResizeObserver(([entry]) =>
-      resize(Math.max(160, Math.floor(entry.contentRect.width))),
-    );
+    const observer = new ResizeObserver(([entry]) => {
+      resize(Math.max(160, Math.floor(entry.contentRect.width)));
+      if (fill) setAvailableHeight(Math.max(259, Math.floor(entry.contentRect.height)));
+    });
     observer.observe(box);
     return () => observer.disconnect();
-  }, [!!times.length]);
+  }, [!!times.length, fill]);
   if (!times.length) return <Empty title={l("该时段暂无记录", "No records for this period")} />;
 
   const first = times[0],
@@ -129,7 +132,7 @@ export function Plot({
   );
   return (
     <div
-      className="plot"
+      className={fill ? "plot plot-fill" : "plot"}
       ref={ref}
       tabIndex={0}
       role="group"

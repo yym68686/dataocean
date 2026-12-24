@@ -11,6 +11,17 @@
   overflow: visible;
   user-select: none;
 }
+/* Let the adjacent channel list determine extra space, independently of the
+   SVG's intrinsic height, so the plot can shrink again on narrow screens. */
+.plot-fill {
+  flex: 1 1 0;
+  min-height: 259px;
+}
+.plot-fill > svg {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
 .plot text {
   font:
     11px Inter,
