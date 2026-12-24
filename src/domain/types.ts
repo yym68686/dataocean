@@ -143,6 +143,13 @@ export interface QueryRow {
   [key: string]: string | number | boolean;
 }
 
+/** Midnight UTC labels for Shanghai calendar days. No local timezone conversion. */
+export interface RevenueDays {
+  firstDay: number;
+  lastDay: number;
+  channels: { name: string; incomplete: boolean; missingDays: number[] }[];
+}
+
 export interface QueryResult {
   columns: QueryColumn[];
   rows: QueryRow[];
@@ -154,6 +161,7 @@ export interface QueryResult {
     generatedAt: string;
     previousValue?: number;
     warnings?: string[];
+    revenueDays?: RevenueDays;
   };
 }
 

@@ -8,8 +8,9 @@ import {
   getSub2ApiRevenueEntryRows,
   getSub2ApiSummary,
 } from "./sub2api.js";
-import { getYizhifuDay, getYizhifuSchedulerStatus, getYizhifuSnapshotAdjustmentRows } from "./yizhifu.js";
-import { getZhupaySchedulerStatus } from "./zhupay.js";
+import { getYizhifuConfig, getYizhifuDay, getYizhifuSchedulerStatus, getYizhifuSnapshotAdjustmentRows } from "./yizhifu.js";
+import { getCreemConfig, getCreemSchedulerStatus } from "./creem.js";
+import { getZhupayConfig, getZhupaySchedulerStatus } from "./zhupay.js";
 import { hanfuPayDaily, hanfuPayOrders, hanfuPayTotals, hanfuPayWarnings } from "./hanfupay.js";
 
 export async function queryRevenueMetric({ dataSource, metric, query }) {
@@ -70,162 +71,121 @@ async function createAggregateKpiResult({ dataSource, metric, money }) {
 
 async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange, money }) {
   const reportingCurrency = getReportingCurrency();
-  const { start, stepSeconds } = getDailyRangeWindow(timeRange);
+  const { start, firstDay, lastDay } = getDailyRangeWindow(timeRange);
   const warnings = [];
   const seriesBuckets = new Map();
   const totalBuckets = new Map();
+  const channels = [];
 
-  const zhupayRate = getFxRate("CNY", reportingCurrency);
-  if (zhupayRate === null) {
-    warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; Zhupay is excluded from aggregate total.`);
-  } else {
-    const zhupay = await revenuePool.query(
-      `
-        select coalesce(endtime, addtime, updated_at) as paid_at, money
-        from zhupay_orders
-        where status = 1 and coalesce(endtime, addtime, updated_at) >= $1
-        order by paid_at asc
-      `,
-      [start.toISOString()],
-    );
-    addRowsToBuckets({
-      rows: zhupay.rows,
-      seriesName: "Zhupay",
-      stepSeconds,
-      rate: zhupayRate,
-      seriesBuckets,
-      totalBuckets,
-    });
+  // Keep the API rows sparse. The separate coverage information tells the chart
+  // when an absent day is a genuine zero and when some amount is unknown.
+  function addChannel(name, rows, currency, incomplete = false) {
+    const missingDays = new Set();
+    const missingCurrencies = new Set();
+    for (const row of rows) {
+      const timestamp = row.timestamp ?? (row.day
+        ? Date.parse(row.day + "T00:00:00Z") / 1000
+        : row.paid_at?.getTime() / 1000);
+      if (!Number.isFinite(timestamp) || timestamp < firstDay || timestamp > lastDay) continue;
+      const from = normalizeCurrency(row.currency || currency);
+      const rate = getFxRate(from, reportingCurrency);
+      if (rate === null) {
+        missingCurrencies.add(from);
+        missingDays.add(timestamp);
+        continue;
+      }
+      const value = Number(row.money ?? row.value ?? 0) * rate;
+      const key = name + ":" + timestamp;
+      seriesBuckets.set(key, {
+        timestamp, series: name, value: (seriesBuckets.get(key)?.value ?? 0) + value,
+      });
+      totalBuckets.set(timestamp, (totalBuckets.get(timestamp) ?? 0) + value);
+    }
+    for (const from of missingCurrencies) {
+      const label = name === "Manual" ? "manual" : name;
+      warnings.push(`Missing DATAOCEAN_FX_${from}_TO_${reportingCurrency}; ${label} ${from} rows are excluded from aggregate total.`);
+    }
+    channels.push({ name, incomplete, missingDays: [...missingDays] });
   }
 
-  const yizhifuRate = getFxRate("CNY", reportingCurrency);
-  if (yizhifuRate === null) {
-    warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; Yizhifu is excluded from aggregate total.`);
-  } else {
-    const yizhifu = await revenuePool.query(
-      `
-        select coalesce(endtime, addtime, updated_at) as paid_at, money
-        from yizhifu_orders
-        where status = 1 and coalesce(endtime, addtime, updated_at) >= $1
-        order by paid_at asc
-      `,
-      [start.toISOString()],
-    );
-    const yizhifuSnapshotAdjustments = await getYizhifuSnapshotAdjustmentRows({ start });
-    addRowsToBuckets({
-      rows: [...yizhifu.rows, ...yizhifuSnapshotAdjustments],
-      seriesName: "Yizhifu",
-      stepSeconds,
-      rate: yizhifuRate,
-      seriesBuckets,
-      totalBuckets,
-    });
+  // Daily timestamps are UTC-midnight labels for Shanghai calendar days, the
+  // same convention used by HanfuPay, Morlane, snapshots and Sub2API.
+  const zhupay = await revenuePool.query(`
+    select (coalesce(endtime, addtime, updated_at) at time zone 'Asia/Shanghai')::date::timestamp at time zone 'UTC' as paid_at,
+           sum(money) as money
+    from zhupay_orders
+    where status = 1 and coalesce(endtime, addtime, updated_at) >= $1
+    group by 1
+  `, [start]);
+  const zhuStatus = getZhupaySchedulerStatus();
+  if (zhupay.rowCount || zhuStatus.enabled || getZhupayConfig().configured) {
+    addChannel("Zhupay", zhupay.rows, "CNY", Boolean(zhuStatus.enabled && zhuStatus.lastError));
+  }
+
+  const yizhifu = await revenuePool.query(`
+    select (coalesce(endtime, addtime, updated_at) at time zone 'Asia/Shanghai')::date::timestamp at time zone 'UTC' as paid_at,
+           sum(money) as money
+    from yizhifu_orders
+    where status = 1 and coalesce(endtime, addtime, updated_at) >= $1
+    group by 1
+  `, [start]);
+  const adjustments = await getYizhifuSnapshotAdjustmentRows({ start });
+  const yiStatus = getYizhifuSchedulerStatus();
+  if (yizhifu.rowCount || adjustments.length || yiStatus.enabled || getYizhifuConfig().configured) {
+    addChannel("Yizhifu", [...yizhifu.rows, ...adjustments], "CNY", Boolean(yiStatus.enabled && yiStatus.lastError));
   }
 
   const hanfu = await hanfuPayTotals();
   if (hanfu) {
-    warnings.push(...hanfuPayWarnings(hanfu));
-    const rate = getFxRate("CNY", reportingCurrency);
-    if (rate === null) {
-      warnings.push(`Missing DATAOCEAN_FX_CNY_TO_${reportingCurrency}; HanfuPay is excluded from aggregate total.`);
-    } else {
-      addRowsToBuckets({ rows: await hanfuPayDaily(start), seriesName: "HanfuPay",
-        stepSeconds, rate, seriesBuckets, totalBuckets });
-    }
+    const issues = hanfuPayWarnings(hanfu);
+    warnings.push(...issues);
+    addChannel("HanfuPay", await hanfuPayDaily(start), "CNY", issues.length > 0);
   }
-
   const morlane = await morlaneTotals();
   if (morlane) {
-    warnings.push(...morlaneWarnings(morlane));
-    const rate = getFxRate("USD", reportingCurrency);
-    if (rate === null) warnings.push(`Missing DATAOCEAN_FX_USD_TO_${reportingCurrency}; Morlane is excluded from aggregate total.`);
-    else addRowsToBuckets({ rows: await morlaneDaily(start), seriesName: "Morlane",
-      stepSeconds, rate, seriesBuckets, totalBuckets });
+    const issues = morlaneWarnings(morlane);
+    warnings.push(...issues);
+    addChannel("Morlane", await morlaneDaily(start), "USD",
+      issues.some((issue) => issue !== "Renew the Morlane key"));
   }
 
-  const creem = await revenuePool.query(
-    `
-      select source_created_at as paid_at,
-             currency,
-             case
-               when status in ('refunded', 'chargeback') then 0
-               else greatest(coalesce(amount_paid, amount, 0) - coalesce(refunded_amount, 0), 0) / 100.0
-             end as money
-      from creem_transactions
-      where status in ('paid', 'partially_refunded', 'refunded', 'chargeback')
-        and source_created_at >= $1
-      order by paid_at asc
-    `,
-    [start.toISOString()],
-  );
-
-  for (const currency of new Set(creem.rows.map((row) => String(row.currency || reportingCurrency).toUpperCase()))) {
-    const rate = getFxRate(currency, reportingCurrency);
-    const rows = creem.rows.filter((row) => String(row.currency || reportingCurrency).toUpperCase() === currency);
-
-    if (rate === null) {
-      warnings.push(`Missing DATAOCEAN_FX_${currency}_TO_${reportingCurrency}; Creem ${currency} rows are excluded from aggregate total.`);
-      continue;
-    }
-
-    addRowsToBuckets({
-      rows,
-      seriesName: "Creem",
-      stepSeconds,
-      rate,
-      seriesBuckets,
-      totalBuckets,
-    });
+  const creem = await revenuePool.query(`
+    select (source_created_at at time zone 'Asia/Shanghai')::date::timestamp at time zone 'UTC' as paid_at,
+           currency,
+           sum(case when status in ('refunded', 'chargeback') then 0
+                    else greatest(coalesce(amount_paid, amount, 0) - coalesce(refunded_amount, 0), 0) / 100.0 end) as money
+    from creem_transactions
+    where status in ('paid', 'partially_refunded', 'refunded', 'chargeback') and source_created_at >= $1
+    group by 1, 2
+  `, [start]);
+  const creemStatus = getCreemSchedulerStatus();
+  if (creem.rowCount || creemStatus.enabled || getCreemConfig().configured) {
+    const failed = Boolean(creemStatus.enabled && creemStatus.lastError);
+    if (failed) warnings.push("Creem sync failed. Stored data may be out of date.");
+    addChannel("Creem", creem.rows, reportingCurrency, failed);
   }
 
-  const manual = await revenuePool.query(
-    `
-      select received_at as paid_at, currency, amount as money
-      from manual_revenue_entries
-      where received_at >= $1
-      order by paid_at asc
-    `,
-    [start.toISOString()],
-  );
-
-  for (const currency of new Set(manual.rows.map((row) => normalizeCurrency(row.currency || reportingCurrency)))) {
-    const rate = getFxRate(currency, reportingCurrency);
-    const rows = manual.rows.filter((row) => normalizeCurrency(row.currency || reportingCurrency) === currency);
-
-    if (rate === null) {
-      warnings.push(`Missing DATAOCEAN_FX_${currency}_TO_${reportingCurrency}; manual ${currency} rows are excluded from aggregate total.`);
-      continue;
-    }
-
-    addRowsToBuckets({
-      rows,
-      seriesName: "Manual",
-      stepSeconds,
-      rate,
-      seriesBuckets,
-      totalBuckets,
-    });
-  }
+  const manual = await revenuePool.query(`
+    select (received_at at time zone 'Asia/Shanghai')::date::timestamp at time zone 'UTC' as paid_at,
+           currency, sum(amount) as money
+    from manual_revenue_entries
+    where received_at >= $1
+    group by 1, 2
+  `, [start]);
+  addChannel("Manual", manual.rows, reportingCurrency);
 
   const sub2apiConfig = getSub2ApiConfig();
   if (sub2apiConfig.configured) {
     if (sub2apiConfig.currency === reportingCurrency) {
       try {
-        const sub2apiRows = await getSub2ApiAggregateProfitRows({ timeRange });
-        for (const row of sub2apiRows) {
-          const key = `Sub2API:${row.timestamp}`;
-          seriesBuckets.set(key, {
-            timestamp: row.timestamp,
-            series: "Sub2API",
-            value: (seriesBuckets.get(key)?.value ?? 0) + Number(row.value ?? 0),
-          });
-          totalBuckets.set(row.timestamp, (totalBuckets.get(row.timestamp) ?? 0) + Number(row.value ?? 0));
-        }
+        addChannel("Sub2API", await getSub2ApiAggregateProfitRows({ timeRange }), reportingCurrency);
       } catch (error) {
         warnings.push(`Sub2API aggregate revenue is unavailable: ${error.message ?? "query failed"}`);
+        addChannel("Sub2API", [], reportingCurrency, true);
       }
     } else {
       warnings.push(`Sub2API reports ${sub2apiConfig.currency}; set DATAOCEAN_REPORTING_CURRENCY=${sub2apiConfig.currency} or add FX conversion before aggregating it.`);
+      addChannel("Sub2API", [], reportingCurrency, true);
     }
   }
 
@@ -233,9 +193,7 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
     ...serializeSeriesBuckets(seriesBuckets, money),
     ...serializeBuckets(totalBuckets, "Total", money),
   ];
-  const totalRows = rows.filter((row) => row.series === "Total");
-  const latest = Number(totalRows.at(-1)?.value ?? 0);
-  const previous = Number(totalRows.at(-2)?.value ?? latest);
+  const previous = money(totalBuckets.get(lastDay - 86400) ?? 0);
 
   return {
     columns: [
@@ -244,7 +202,10 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
       { key: "value", label: metric.name, type: "number", format: "currency", unit: reportingCurrency },
     ],
     rows,
-    meta: createMeta({ dataSource, metric, previousValue: previous, warnings }),
+    meta: {
+      ...createMeta({ dataSource, metric, previousValue: previous, warnings }),
+      revenueDays: { firstDay, lastDay, channels },
+    },
   };
 }
 
@@ -499,7 +460,7 @@ const getLocalTotals = singleFlight(async (reportingCurrency) => {
   const zhupay = await revenuePool.query(`
       select
         coalesce(sum(money), 0)::numeric as total_revenue,
-        coalesce(sum(money) filter (where coalesce(endtime, addtime, updated_at) >= date_trunc('day', now())), 0)::numeric as today_revenue,
+        coalesce(sum(money) filter (where coalesce(endtime, addtime, updated_at) >= date_trunc('day', now(), 'Asia/Shanghai')), 0)::numeric as today_revenue,
         count(*)::int as transaction_count
       from zhupay_orders
       where status = 1
@@ -580,7 +541,7 @@ const getLocalTotals = singleFlight(async (reportingCurrency) => {
     select
       currency,
       coalesce(sum(net_amount), 0)::numeric as total_revenue,
-      coalesce(sum(net_amount) filter (where source_created_at >= date_trunc('day', now())), 0)::numeric as today_revenue,
+      coalesce(sum(net_amount) filter (where source_created_at >= date_trunc('day', now(), 'Asia/Shanghai')), 0)::numeric as today_revenue,
       count(*)::int as transaction_count
     from (
       select
@@ -617,7 +578,7 @@ const getLocalTotals = singleFlight(async (reportingCurrency) => {
     select
       currency,
       coalesce(sum(amount), 0)::numeric as total_revenue,
-      coalesce(sum(amount) filter (where received_at >= date_trunc('day', now())), 0)::numeric as today_revenue,
+      coalesce(sum(amount) filter (where received_at >= date_trunc('day', now(), 'Asia/Shanghai')), 0)::numeric as today_revenue,
       count(*)::int as transaction_count
     from manual_revenue_entries
     group by currency
@@ -744,25 +705,6 @@ export async function queryHanfuPayMetric({ dataSource, metric, query }) {
     [{ timestamp: Math.floor(Date.now() / 1000), value: Number(totals[field]) }] : [] };
 }
 
-function addRowsToBuckets({ rows, seriesName, stepSeconds, rate, seriesBuckets, totalBuckets }) {
-  for (const row of rows) {
-    if (!row.paid_at) {
-      continue;
-    }
-    const seconds = Math.floor(new Date(row.paid_at).getTime() / 1000);
-    const bucket = Math.floor(seconds / stepSeconds) * stepSeconds;
-    const value = Number(row.money ?? 0) * rate;
-    const key = `${seriesName}:${bucket}`;
-
-    seriesBuckets.set(key, {
-      timestamp: bucket,
-      series: seriesName,
-      value: (seriesBuckets.get(key)?.value ?? 0) + value,
-    });
-    totalBuckets.set(bucket, (totalBuckets.get(bucket) ?? 0) + value);
-  }
-}
-
 function serializeSeriesBuckets(seriesBuckets, money) {
   return Array.from(seriesBuckets.values())
     .sort((left, right) => left.timestamp - right.timestamp || left.series.localeCompare(right.series))
@@ -836,17 +778,10 @@ function getRangeWindow(timeRange) {
 }
 
 function getDailyRangeWindow(timeRange) {
-  const now = Date.now();
-  const config = {
-    "1h": { durationMs: 24 * 60 * 60 * 1000 },
-    "1d": { durationMs: 7 * 24 * 60 * 60 * 1000 },
-    "1w": { durationMs: 7 * 24 * 60 * 60 * 1000 },
-    "1m": { durationMs: 30 * 24 * 60 * 60 * 1000 },
-    all: { durationMs: 365 * 24 * 60 * 60 * 1000 },
-  }[timeRange] ?? { durationMs: 30 * 24 * 60 * 60 * 1000 };
-
-  return {
-    start: new Date(now - config.durationMs),
-    stepSeconds: 24 * 60 * 60,
-  };
+  const days = { "1h": 1, "1d": 7, "1w": 7, "1m": 30, all: 365 }[timeRange] ?? 30;
+  const today = getYizhifuDay(new Date());
+  const lastDay = Date.parse(today + "T00:00:00Z") / 1000;
+  const firstDay = lastDay - (days - 1) * 86400;
+  const start = new Date(Date.parse(today + "T00:00:00+08:00") - (days - 1) * 86400000);
+  return { start, firstDay, lastDay };
 }

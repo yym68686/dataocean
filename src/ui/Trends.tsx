@@ -1,12 +1,13 @@
-import { useMemo, useState } from "react";
-import { ChartColumn, ChartSpline, Expand } from "lucide-react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { ChartColumn, ChartSpline, Expand, Pin, X } from "lucide-react";
 import type { ChartSpec, Dashboard, QueryResult, TimeRange } from "../domain/types";
 import { usePanelQuery } from "../hooks/usePanelQuery";
 import { useI18n } from "../lib/i18n";
 import { useDisplayCurrency } from "../lib/displayCurrency";
 import { convertMetricValue, formatMetricValue } from "../lib/format";
 import { useWorkspace } from "../lib/workspace";
-import { makeSeries, rangesFor, splitRevenue, type Series } from "../lib/panels";
+import { makeSeries, rangesFor, revenueCalendar, splitRevenue, type RevenuePart } from "../lib/panels";
+import { inspectDay, noInspection } from "../lib/inspection";
 import { Busy, Caution, Empty, ErrorLine, IconButton, Modal } from "./common";
 import { PanelInfo } from "./PanelTools";
 import { Plot } from "./Plot";
@@ -23,7 +24,7 @@ export function Trends({ panel, board }: Props) {
   const selected = { ...panel, query: { ...panel.query, timeRange } };
   return (
     <TrendResult
-      key={timeRange}
+      key={panel.query.dataSourceId + ":" + panel.query.metric + ":" + timeRange}
       panel={selected}
       board={board}
       ranges={ranges}
@@ -53,7 +54,14 @@ function TrendResult({
   const { metric, timeRange } = panel.query;
   const [expanded, expand] = useState(false);
   const [selected, select] = useState("");
-  const title = panel.title === "Daily Revenue by Provider" ? l("收入趋势", "Revenue trend") : tx(panel.title);
+  const hasTrend =
+    result &&
+    (result.rows.length > 0 ||
+      result.meta.revenueDays?.channels.some(
+        (channel) => channel.name !== "Manual" || channel.missingDays.length > 0,
+      ));
+  const title =
+    panel.title === "Daily Revenue by Provider" ? l("收入趋势", "Revenue trend") : tx(panel.title);
   const controls = (
     <div className="switch">
       {ranges.map((r) => (
@@ -92,17 +100,13 @@ function TrendResult({
       </div>
       <div className="tools">
         {controls}
-        <IconButton
-          label={l("放大图表", "Expand chart")}
-          disabled={!result?.rows.length}
-          onClick={() => expand(true)}
-        >
+        <IconButton label={l("放大图表", "Expand chart")} disabled={!hasTrend} onClick={() => expand(true)}>
           <Expand />
         </IconButton>
       </div>
     </header>
   );
-  if (!result?.rows.length)
+  if (!result || !hasTrend)
     return (
       <section className="card trend-card">
         {heading}
@@ -163,17 +167,82 @@ function TrendBody({
     () => makeSeries(result.rows, title, converted.value),
     [result.rows, title, converted.value],
   );
-  const { total, parts, sum, reported } = useMemo(() => splitRevenue(series), [series]);
-  const selectedSeries = series.find((s) => s.name === selected);
+  const calendar = useMemo(
+    () =>
+      metric === "aggregate_revenue_trend" && result.meta.revenueDays
+        ? revenueCalendar(series, result.meta.revenueDays)
+        : undefined,
+    [series, metric, result.meta.revenueDays],
+  );
+  const [selection, dispatch] = useReducer(inspectDay, noInspection);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const current = selection.time;
+  useEffect(() => {
+    if (current != null && !calendar?.days.includes(current)) dispatch({ type: "clear" });
+  }, [current, calendar]);
+  useEffect(() => {
+    if (!selection.pinned) return;
+    function unpin(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const dialog = document.querySelector("dialog[open]");
+      if (dialog && !rowRef.current?.contains(dialog)) return;
+      event.preventDefault();
+      dispatch({ type: "clear" });
+    }
+    window.addEventListener("keydown", unpin);
+    return () => window.removeEventListener("keydown", unpin);
+  }, [selection.pinned]);
+  const period = useMemo(
+    () => (calendar ? { total: calendar.total, ...calendar.at() } : splitRevenue(series)),
+    [calendar, series],
+  );
+  const { total } = period;
+  const { parts, sum, reported } = calendar?.at(current) ?? period;
+  const selectedSeries = calendar
+    ? calendar.parts.find((s) => s.name === selected && s.points.length)
+    : series.find((s) => s.name === selected);
   const choose = (name: string) => select(selected === name ? "" : name);
   const separate = breakdown && total && parts.length > 0;
-  const display = selectedSeries ? [selectedSeries] : separate ? [total] : series;
-  const lines = display.map((s) => ({ ...s, name: tx(s.name) }));
+  const lines = useMemo(() => {
+    const display = selectedSeries ? [selectedSeries] : separate ? [total] : series;
+    return display.map((s) => ({ ...s, name: tx(s.name) }));
+  }, [selectedSeries, separate, total, series, tx]);
   const daily =
     ["1m", "all"].includes(timeRange) ||
     (timeRange === "1w" && /^(aggregate|sub2api|nl2pcb|hanfupay|morlane)_/.test(metric));
   const plot = (tall = false) => (
-    <Plot series={lines} format={fmt} title={title} mode={mode} daily={daily} tall={tall} />
+    <Plot
+      series={lines}
+      format={fmt}
+      title={title}
+      mode={mode}
+      daily={daily}
+      tall={tall}
+      inspection={calendar && { days: calendar.days, selection, dispatch }}
+    />
+  );
+  const dayLabel =
+    current == null
+      ? undefined
+      : new Date(current * 1000).toLocaleDateString(intlLocale, {
+          month: "short",
+          day: "numeric",
+          timeZone: "UTC",
+        });
+  const composition = separate && (
+    <Composition
+      parts={parts}
+      selected={selectedSeries?.name}
+      choose={choose}
+      format={fmt}
+      sum={sum}
+      reported={reported}
+      rangeTitle={rangeTitle}
+      dayLabel={dayLabel}
+      pinned={selection.pinned}
+      restore={() => dispatch({ type: "clear" })}
+      linked={!!calendar}
+    />
   );
   const legend = (
     <div className="plot-options">
@@ -209,7 +278,7 @@ function TrendBody({
     </div>
   );
   return (
-    <div className={separate ? "plot-row" : ""}>
+    <div className={separate ? "plot-row" : ""} ref={rowRef}>
       <section className="card trend-card">
         {heading}
         {error && <ErrorLine text={l("正在显示上次结果。", "Showing last results. ") + error} />}
@@ -218,23 +287,25 @@ function TrendBody({
           {plot()}
         </div>
         {expanded && (
-          <Modal wide title={title + " · " + rangeTitle} close={() => expand(false)}>
-            {legend}
-            {plot(true)}
+          <Modal
+            wide
+            title={title + " · " + rangeTitle}
+            close={() => {
+              dispatch({ type: "leave" });
+              expand(false);
+            }}
+          >
+            <div className={calendar ? "plot-row expanded-revenue" : ""}>
+              <div>
+                {legend}
+                {plot(true)}
+              </div>
+              {calendar && composition}
+            </div>
           </Modal>
         )}
       </section>
-      {separate && (
-        <Composition
-          parts={parts}
-          selected={selectedSeries?.name}
-          choose={choose}
-          format={fmt}
-          sum={sum}
-          reported={reported}
-          rangeTitle={rangeTitle}
-        />
-      )}
+      {composition}
     </div>
   );
 }
@@ -247,27 +318,54 @@ function Composition({
   sum,
   reported,
   rangeTitle,
+  dayLabel,
+  pinned,
+  restore,
+  linked,
 }: {
-  parts: Array<Series & { value: number }>;
+  parts: RevenuePart[];
   selected?: string;
   choose: (name: string) => void;
   format: (n: number) => string;
   sum: number;
   reported: number;
   rangeTitle: string;
+  dayLabel?: string;
+  pinned: boolean;
+  restore: () => void;
+  linked: boolean;
 }) {
   const { l, tx, intlLocale } = useI18n();
   const [focus, setFocus] = useState("");
-  const active = parts.find((s) => s.name === (focus || selected));
+  const active = parts.find((s) => !s.unavailable && s.name === (focus || selected));
+  const detail = linked && !focus ? undefined : active;
   const canSplit = sum > 0 && parts.every((p) => p.value >= 0);
   const percent = (n: number) =>
     (n / sum).toLocaleString(intlLocale, { style: "percent", maximumFractionDigits: 1 });
   let start = 0;
   return (
-    <section className="card composition">
+    <section className={"card composition" + (linked ? " daily-composition" : "")}>
       <header className="panel-head">
-        <h2>{canSplit ? l("渠道占比", "Revenue mix") : l("渠道收入", "Revenue by channel")}</h2>
-        <small>{rangeTitle}</small>
+        <h2>
+          {canSplit || (linked && !sum) ? l("渠道占比", "Revenue mix") : l("渠道收入", "Revenue by channel")}
+        </h2>
+        {pinned && dayLabel ? (
+          <button
+            className="mix-date pinned"
+            onClick={restore}
+            aria-label={l(
+              `已锁定 ${dayLabel}，恢复${rangeTitle}`,
+              `Pinned ${dayLabel}. Restore ${rangeTitle}`,
+            )}
+            title={l("解除锁定，恢复" + rangeTitle, "Unpin and restore " + rangeTitle)}
+          >
+            <Pin />
+            {dayLabel}
+            <X />
+          </button>
+        ) : (
+          <small className={dayLabel ? "mix-date" : undefined}>{dayLabel ?? rangeTitle}</small>
+        )}
       </header>
       <div className="ring">
         <svg viewBox="0 0 160 160" aria-hidden="true">
@@ -293,7 +391,9 @@ function Composition({
                   strokeDasharray={`${span - gap} 100`}
                   strokeDashoffset={-offset}
                   opacity={active && p !== active ? 0.45 : 1}
-                  onPointerEnter={() => setFocus(p.name)}
+                  onPointerEnter={(e) => {
+                    if (e.pointerType !== "touch") setFocus(p.name);
+                  }}
                   onPointerLeave={() => setFocus("")}
                   onClick={() => choose(p.name)}
                 />
@@ -301,15 +401,20 @@ function Composition({
             })}
         </svg>
         <div>
-          <small>{active ? tx(active.name) : l("期间收入", "Period total")}</small>
-          <strong className="value">{format(active ? active.value : reported)}</strong>
+          <small>
+            {detail ? tx(detail.name) : dayLabel ? l("当日收入", "Day total") : l("期间收入", "Period total")}
+          </small>
+          <strong className="value">{format(detail ? detail.value : reported)}</strong>
         </div>
       </div>
       <div className="shares">
         {parts.map((p) => (
           <button
             key={p.name}
-            onPointerEnter={() => setFocus(p.name)}
+            disabled={!!p.unavailable && !p.points.length}
+            onPointerEnter={(e) => {
+              if (e.pointerType !== "touch") setFocus(p.name);
+            }}
             onPointerLeave={() => setFocus("")}
             aria-pressed={selected === p.name}
             onClick={() => choose(p.name)}
@@ -318,8 +423,24 @@ function Composition({
               <i className="swatch" style={{ background: p.color }} />
               {tx(p.name)}
             </span>
-            <strong>{format(p.value)}</strong>
-            {canSplit && <small>{percent(p.value)}</small>}
+            {p.unavailable ? (
+              <small className="mix-unavailable">{l("不可用", "Unavailable")}</small>
+            ) : (
+              <>
+                <strong>
+                  {p.partial && (
+                    <span
+                      className="mix-partial"
+                      title={l("只包含已获取的数据", "Only available amounts included")}
+                    >
+                      {l("部分", "Partial")}
+                    </span>
+                  )}
+                  {format(p.value)}
+                </strong>
+                {canSplit ? <small>{percent(p.value)}</small> : linked && <small>—</small>}
+              </>
+            )}
           </button>
         ))}
       </div>

@@ -1,4 +1,12 @@
-import type { AppData, ChartSpec, Dashboard, MetricDefinition, PanelRenderer, TimeRange } from "../domain/types";
+import type {
+  AppData,
+  ChartSpec,
+  Dashboard,
+  MetricDefinition,
+  PanelRenderer,
+  RevenueDays,
+  TimeRange,
+} from "../domain/types";
 
 export function boards(data: AppData) {
   return data.dashboards?.length ? data.dashboards : [data.dashboard];
@@ -63,20 +71,23 @@ export const plotColors = [
 ];
 export type Point = { time: number; value: number };
 export type Series = { name: string; color: string; points: Point[] };
+export type RevenuePart = Series & { value: number; unavailable?: boolean; partial?: boolean };
+
+const providerColors = new Map(
+  ["Total", "Yizhifu", "Creem", "Zhupay", "Manual", "Sub2API", "HanfuPay", "Morlane"].map((name, i) => [
+    name,
+    plotColors[i],
+  ]),
+);
 
 export function makeSeries(rows: { [key: string]: unknown }[], fallback: string, rate = 1): Series[] {
   const groups = new Map<string, Point[]>();
   // Keep providers visually identifiable when the API changes row order.
-  const colors = new Map(
-    ["Total", "Yizhifu", "Creem", "Zhupay", "Manual", "Sub2API", "HanfuPay", "Morlane"].map((name, i) => [
-      name,
-      plotColors[i],
-    ]),
-  );
   for (const row of rows) {
     const time = Number(row.timestamp);
     const value = Number(row.value) * rate;
-    if (row.timestamp == null || row.value == null || !Number.isFinite(time) || !Number.isFinite(value)) continue;
+    if (row.timestamp == null || row.value == null || !Number.isFinite(time) || !Number.isFinite(value))
+      continue;
     const name = String(row.series ?? fallback);
     const points = groups.get(name) ?? [];
     points.push({ time, value });
@@ -84,7 +95,7 @@ export function makeSeries(rows: { [key: string]: unknown }[], fallback: string,
   }
   return Array.from(groups.entries(), ([name, points], index) => ({
     name,
-    color: colors.get(name) ?? plotColors[index % plotColors.length],
+    color: providerColors.get(name) ?? plotColors[index % plotColors.length],
     points: points.sort((a, b) => a.time - b.time),
   }));
 }
@@ -102,4 +113,67 @@ export function splitRevenue(series: Series[]) {
   const sum = parts.reduce((sum, part) => sum + part.value, 0);
   const reported = total?.points.reduce((sum, point) => sum + point.value, 0) ?? sum;
   return { total, parts, sum, reported };
+}
+
+// Build one calendar for every series, including the single-channel view.
+// A missing point is zero only if we have coverage for that date.
+export function revenueCalendar(series: Series[], coverage: RevenueDays) {
+  const { firstDay, lastDay, channels } = coverage;
+  const days = Array.from({ length: (lastDay - firstDay) / 86400 + 1 }, (_, i) => firstDay + i * 86400);
+  const byName = new Map(series.map((s) => [s.name, s]));
+  const channelInfo = new Map(channels.map((channel) => [channel.name, channel]));
+  const names = new Set([...channelInfo.keys(), ...byName.keys()]);
+  names.delete("Total");
+  const sources = [...names].map((name, i) => {
+    const channel = channelInfo.get(name);
+    const original = byName.get(name);
+    const missing = new Set(channel?.missingDays);
+    const values = new Map(original?.points.map((point) => [point.time, point.value]));
+    const unknown = (day: number) => !!channel?.incomplete || missing.has(day);
+    const points = days.flatMap((time) => {
+      if (unknown(time) && !values.has(time)) return [];
+      return [{ time, value: values.get(time) ?? 0 }];
+    });
+    const hasGap = !!channel?.incomplete || missing.size > 0;
+    const part: RevenuePart = {
+      name,
+      points,
+      color: original?.color ?? providerColors.get(name) ?? plotColors[(i + 1) % plotColors.length],
+      value: points.reduce((sum, p) => sum + p.value, 0),
+      unavailable: hasGap && !values.size,
+      partial: hasGap && values.size > 0,
+    };
+    return { part, values, unknown };
+  });
+  // Never re-sort by the hovered amount. Keep the period ranking, even at zero.
+  sources.sort(
+    (a, b) => Number(a.part.unavailable) - Number(b.part.unavailable) || b.part.value - a.part.value,
+  );
+  const totalValues = new Map(byName.get("Total")?.points.map((p) => [p.time, p.value]));
+  const total = {
+    name: "Total",
+    color: providerColors.get("Total")!,
+    points: days.map((time) => ({ time, value: totalValues.get(time) ?? 0 })),
+  };
+  const parts = sources.map(({ part }) => part);
+  const period = {
+    parts,
+    reported: total.points.reduce((sum, p) => sum + p.value, 0),
+    sum: parts.reduce((sum, p) => sum + p.value, 0),
+  };
+  function at(day?: number) {
+    if (day == null || day < firstDay || day > lastDay) return period;
+    const current = sources.map(({ part, values, unknown }) => ({
+      ...part,
+      value: values.get(day) ?? 0,
+      unavailable: unknown(day) && !values.has(day),
+      partial: unknown(day) && values.has(day),
+    }));
+    return {
+      parts: current,
+      reported: totalValues.get(day) ?? 0,
+      sum: current.reduce((sum, p) => sum + p.value, 0),
+    };
+  }
+  return { days, total, parts, at };
 }

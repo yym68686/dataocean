@@ -121,6 +121,22 @@ Dashboard requests use `query.moneyPrecision = "full"` for aggregate revenue
 so daily sums and display currency conversion happen before rounding. Other
 requests, including alert checks, still receive two-decimal reporting amounts.
 
+### Explore daily revenue
+
+On Revenue Overview, move over the line or bars to see the day's channel mix.
+Leave the chart to restore the full period. Click a day to pin it or click it
+again to release it. The pin in the mix header and Escape also restore the
+period. On touchscreens, tap or drag across the plot. With keyboard focus on
+the plot, use the arrow keys, Home or End to move and Enter or Space to pin.
+Selecting a channel filters the line or bars while the mix retains every
+channel. Changing the period clears the date and channel selection.
+
+The daily trend covers 7, 30 or 365 Shanghai calendar days including today.
+`meta.revenueDays` describes the inclusive range and per-channel coverage.
+UTC midnight in the response labels a calendar date. The chart fills gaps
+only for sources with known coverage, marks unavailable or partial amounts,
+and calculates shares from reported revenue. Hovering never refetches data.
+
 ## API Surface
 
 Authentication:
