@@ -117,6 +117,9 @@ export async function migrateDatabase() {
       updated_at timestamptz not null default now()
     );
 
+    alter table hanfupay_settings add column if not exists auth_mode text not null default 'rsa'
+      check (auth_mode in ('rsa', 'md5', 'md5-query'));
+
     create table if not exists hanfupay_orders (
       pid text not null,
       trade_no text not null,

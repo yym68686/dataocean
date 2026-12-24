@@ -89,6 +89,56 @@ test("HanfuPay V2 uses signed read-only merchant requests and fails closed", asy
   assert.throws(() => parseHanfuPayKeys({ ...input, platformPublicKey: input.merchantPrivateKey }), /public key/);
 });
 
+test("HanfuPay V1 reads orders only, keeps credentials out of URLs by default and redacts upstream errors", async (t) => {
+  const merchantKey = "K".repeat(32);
+  const cfg = { pid: input.pid, ...parseHanfuPayKeys({ merchantKey }, "md5") };
+  const calls = [];
+  let body = { code: "1", data: [order(1, { type: "wxpay", buyer: "private", refundmoney: "1.30" })] };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, init });
+    if (!body) throw new Error("network failure " + url);
+    return Response.json(body);
+  });
+  const [row] = await readHanfuPayPage(cfg, 0);
+  assert.equal(row.channel, "wxpay");
+  assert.equal(row.refunded_cents, 130);
+  assert.ok(!Object.hasOwn(row, "buyer"));
+  assert.equal(calls[0].url, "https://hanfupay.com/api.php?act=orders&limit=50&page=1");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.redirect, "error");
+  assert.equal(calls[0].init.cache, "no-store");
+  assert.deepEqual(Object.fromEntries(calls[0].init.body), { pid: input.pid, key: merchantKey });
+  body = { code: 0, msg: merchantKey };
+  await assert.rejects(readHanfuPayPage(cfg, 0), { message: "HanfuPay rejected the V1 form request" });
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((c) => !c.url.includes(merchantKey)));
+  body = { code: 1, data: [], pid: "999" };
+  await assert.rejects(readHanfuPayPage(cfg, 0), /mismatch/);
+  body = { code: 1, data: [order(2, { pid: "999" })] };
+  await assert.rejects(readHanfuPayPage(cfg, 0), /mismatch/);
+  body = { code: 1, data: [order(2, { status: 2 })] };
+  const compat = { ...cfg, authMode: "md5-query" };
+  assert.equal((await readHanfuPayPage(compat, 50))[0].refunded_cents, 1354);
+  const call = calls.at(-1);
+  const endpoint = new URL(call.url);
+  assert.equal(call.init.method, "GET");
+  assert.equal(call.init.body, undefined);
+  assert.equal(call.init.redirect, "error");
+  assert.equal(endpoint.origin + endpoint.pathname, "https://hanfupay.com/api.php");
+  assert.deepEqual(Object.fromEntries(endpoint.searchParams), {
+    act: "orders",
+    limit: "50",
+    page: "2",
+    pid: input.pid,
+    key: merchantKey,
+  });
+  body = null;
+  await assert.rejects(readHanfuPayPage(compat, 0), { message: "HanfuPay connection failed" });
+  await assert.rejects(readHanfuPayPage(compat, 2), /offset/);
+  assert.throws(() => parseHanfuPayKeys({ merchantKey: "bad" }, "md5"), /V1 merchant key/);
+  assert.throws(() => parseHanfuPayKeys({ merchantKey }, "invalid"), /authorization/);
+});
+
 test("HanfuPay validates cents and Shanghai dates, strips unrelated fields and handles refunds", () => {
   const parse = (fields) => normalizeHanfuPayOrder(order(1, fields), input.pid);
   assert.deepEqual(parse({ buyer: "private", clientip: "test", refundmoney: "1.03" }), {
@@ -210,7 +260,18 @@ test(
     ];
     let fail = false;
     const offsets = [];
+    const pages = [];
+    const v1Key = "Z".repeat(32);
     t.mock.method(globalThis, "fetch", async (url, init) => {
+      if (url.startsWith("https://hanfupay.com/api.php?")) {
+        const params = new URL(url).searchParams;
+        const fields = init.body || params;
+        const page = Number(params.get("page"));
+        pages.push([params.get("act"), page, init.method]);
+        if (fail || fields.get("key") !== v1Key || fields.get("pid") !== input.pid)
+          return Response.json({ code: -1, msg: v1Key });
+        return Response.json({ code: 1, data: rows.slice(50 * (page - 1), 50 * page) });
+      }
       const pid = init.body.get("pid");
       if (url.endsWith("/info"))
         return Response.json(signed({ pid, status: 1, order_money_today: "9999.00", money: "700.00" }));
@@ -245,6 +306,7 @@ test(
     const info = await restarted.status(true);
     assert.equal(info.historyPending, false);
     assert.equal(info.netCny, 144);
+    assert.equal(info.authMode, "rsa");
     assert.equal(info.paidOrders, 3);
     assert.equal(info.pid, input.pid);
     assert.equal((await restarted.status(false)).pid, undefined);
@@ -316,5 +378,50 @@ test(
       (await pool.query("select count(*)::int n from audit_logs where resource_id='hanfupay'")).rows[0].n,
       3,
     );
+    const v1 = {
+      pid: input.pid,
+      authMode: "md5",
+      merchantKey: v1Key,
+      syncEnabled: true,
+      revision: (await restarted.status(true)).revision,
+    };
+    assert.deepEqual(await restarted.check(v1), { ok: true, firstPageCount: 50 });
+    assert.equal(await value("aggregate_total_revenue"), 8);
+    assert.equal((await restarted.save(v1, null)).moreHistory, true);
+    const next = createHanfuPayConnector(connectorVault(dir));
+    await next.sync(true);
+    assert.deepEqual(
+      pages.splice(0),
+      [1, 1, 2, 3, 4, 1, 5].map((n) => ["orders", n, "POST"]),
+    );
+    const v1Info = await next.status(true);
+    assert.equal(v1Info.authMode, "md5");
+    assert.equal(v1Info.netCny, 44);
+    assert.equal(v1Info.paidOrders, 2);
+    assert.equal(v1Info.historyPending, false);
+    assert.equal(await value("aggregate_total_revenue"), 44);
+    assert.equal(await value("aggregate_transaction_count"), 2);
+    assert.equal(await value("hanfupay_refunds"), 117);
+    assert.ok(!JSON.stringify(v1Info).includes(v1Key));
+    const stored = await pool.query("select sealed_keys,auth_mode from hanfupay_settings");
+    assert.equal(stored.rows[0].auth_mode, "md5");
+    assert.ok(!stored.rows[0].sealed_keys.includes(v1Key));
+    const reuse = { ...v1, merchantKey: "", revision: v1Info.revision };
+    await next.check(reuse);
+    await assert.rejects(next.check({ ...reuse, pid: "999" }), /Enter the HanfuPay/);
+    await assert.rejects(next.check({ ...reuse, authMode: "rsa" }), /both/);
+    await assert.rejects(next.check({ ...reuse, authMode: "md5-query" }), /Enter the HanfuPay/);
+    await assert.rejects(next.check({ ...reuse, authMode: "other" }), /authorization/);
+    fail = true;
+    await assert.rejects(next.sync(), /V1 form request/);
+    assert.ok(!JSON.stringify(await next.status(true)).includes(v1Key));
+    assert.equal(await value("aggregate_total_revenue"), 44);
+    fail = false;
+    await next.save({ ...v1, revision: v1Info.revision, authMode: "md5-query" }, null);
+    await next.sync(true);
+    assert.equal((await next.status(true)).authMode, "md5-query");
+    assert.equal(await value("aggregate_total_revenue"), 44);
+    assert.deepEqual(pages.at(-1), ["orders", 5, "GET"]);
+    assert.ok(pages.every(([act]) => act === "orders"));
   },
 );

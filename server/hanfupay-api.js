@@ -42,7 +42,16 @@ function readRsaKey(value, privateKey) {
   throw new HanfuPayError(message, 400);
 }
 
-export function parseHanfuPayKeys({ merchantPrivateKey, platformPublicKey }) {
+export function parseHanfuPayKeys({ merchantPrivateKey, platformPublicKey, merchantKey }, authMode = "rsa") {
+  if (authMode === "md5" || authMode === "md5-query") {
+    // V1 calls this an MD5 key. The order list takes the actual merchant
+    // key, not the signature used by V1 payment creation.
+    if (typeof merchantKey !== "string" || !/^[a-zA-Z0-9_-]{32}$/.test(merchantKey)) {
+      throw new HanfuPayError("Invalid HanfuPay V1 merchant key", 400);
+    }
+    return { merchantKey, authMode };
+  }
+  if (authMode !== "rsa") throw new HanfuPayError("Invalid HanfuPay authorization mode", 400);
   return { merchant: readRsaKey(merchantPrivateKey, true), platform: readRsaKey(platformPublicKey, false) };
 }
 
@@ -63,15 +72,14 @@ function signingBytes(payload) {
   );
 }
 
-async function merchantRequest({ pid, merchant, platform }, endpoint, params) {
-  const fields = { pid, ...params, timestamp: String(Math.floor(Date.now() / 1000)), sign_type: "RSA" };
-  fields.sign = sign("RSA-SHA256", signingBytes(fields), merchant).toString("base64");
+async function requestJson(path, form) {
   let response, body;
   try {
-    response = await fetch(HANFUPAY_ORIGIN + "/api/merchant/" + endpoint, {
-      method: "POST",
-      body: new URLSearchParams(fields),
+    response = await fetch(HANFUPAY_ORIGIN + path, {
+      method: form ? "POST" : "GET",
+      body: form ? new URLSearchParams(form) : undefined,
       redirect: "error",
+      cache: "no-store",
       signal: AbortSignal.timeout(12000),
     });
     body = await response.text();
@@ -79,9 +87,8 @@ async function merchantRequest({ pid, merchant, platform }, endpoint, params) {
     throw new HanfuPayError("HanfuPay connection failed");
   }
   if (!response.ok) throw new HanfuPayError("HanfuPay merchant request failed");
-  let result;
   try {
-    result = JSON.parse(body, (key, value, context) =>
+    return JSON.parse(body, (key, value, context) =>
       typeof value === "number" && ["pid", "trade_no", "out_trade_no", "api_trade_no"].includes(key)
         ? context.source
         : value,
@@ -89,6 +96,12 @@ async function merchantRequest({ pid, merchant, platform }, endpoint, params) {
   } catch {
     throw new HanfuPayError("Invalid HanfuPay response");
   }
+}
+
+async function merchantRequest({ pid, merchant, platform }, endpoint, params) {
+  const fields = { pid, ...params, timestamp: String(Math.floor(Date.now() / 1000)), sign_type: "RSA" };
+  fields.sign = sign("RSA-SHA256", signingBytes(fields), merchant).toString("base64");
+  const result = await requestJson("/api/merchant/" + endpoint, fields);
   if (![0, "0"].includes(result?.code)) throw new HanfuPayError("HanfuPay rejected the merchant request");
   if (
     (result.sign_type && result.sign_type !== "RSA") ||
@@ -102,6 +115,32 @@ async function merchantRequest({ pid, merchant, platform }, endpoint, params) {
   }
   if (result.pid != null && String(result.pid) !== pid) throw new HanfuPayError("HanfuPay merchant mismatch");
   return result;
+}
+
+async function legacyOrders({ pid, merchantKey, authMode }, offset) {
+  // V1 has one shared endpoint. Fix the operation and origin here so a
+  // dashboard definition can never request a refund or redirect the key.
+  const params = new URLSearchParams({
+    act: "orders",
+    limit: String(PAGE_SIZE),
+    page: String(offset / PAGE_SIZE + 1),
+  });
+  const credentials = { pid, key: merchantKey };
+  const query = authMode === "md5-query";
+  // Only an explicit administrator choice can put a key in the query.
+  // A failed form request must never silently switch transport.
+  if (query) {
+    params.set("pid", pid);
+    params.set("key", merchantKey);
+  }
+  const result = await requestJson("/api.php?" + params, query ? undefined : credentials);
+  if (![1, "1"].includes(result?.code)) {
+    throw new HanfuPayError(
+      query ? "HanfuPay rejected the V1 order query" : "HanfuPay rejected the V1 form request",
+    );
+  }
+  if (result.pid != null && String(result.pid) !== pid) throw new HanfuPayError("HanfuPay merchant mismatch");
+  return result.data;
 }
 
 export async function verifyMerchant(config) {
@@ -167,7 +206,12 @@ export function normalizeHanfuPayOrder(row, pid) {
 export async function readHanfuPayPage(config, offset) {
   // Omitting status is intentional: an earlier payment can later be frozen
   // or refunded. A paid-only feed would leave its old amount in the totals.
-  const { data } = await merchantRequest(config, "orders", { offset, limit: PAGE_SIZE });
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset % PAGE_SIZE !== 0)
+    throw new HanfuPayError("Invalid HanfuPay order offset");
+  const data =
+    config.authMode === "md5" || config.authMode === "md5-query"
+      ? await legacyOrders(config, offset)
+      : (await merchantRequest(config, "orders", { offset, limit: PAGE_SIZE })).data;
   if (!Array.isArray(data) || data.length > PAGE_SIZE) throw new HanfuPayError("Invalid HanfuPay order list");
   return data.map((row) => normalizeHanfuPayOrder(row, config.pid));
 }

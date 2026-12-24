@@ -304,23 +304,32 @@ current callback untouched and rely on `YIZHIFU_SYNC_ENABLED=true` scheduled syn
 ## HanfuPay Setup
 
 1. Sign in as an administrator over HTTPS. Open **Data sources → HanfuPay → Configure HanfuPay** (`#/sources/hanfupay-payments`).
-2. Enter the merchant ID (PID), merchant private key and platform public key. Paste PEM or Base64 keys. Click **Test connection** to verify access without saving.
+2. Enter the merchant ID (PID) and choose the API version. **V2 · RSA** takes the merchant private key and platform public key in PEM or Base64. **V1 · MD5** takes the merchant's 32-character MD5 key for accounts already in compatibility mode. Find it in HanfuPay under **Account → API information**. Click **Test connection** to read the first page without saving.
 3. Select **Save and sync**. The first import runs immediately. Follow progress on the source page and open **HanfuPay Revenue** (`#/overview/dashboard-hanfupay-revenue`) for refunds and order details. Leave automatic sync enabled to keep importing history.
 
-DataOcean signs read-only [merchant information](https://hanfupay.com/doc/merchant_info.html)
+For V2, DataOcean signs [merchant information](https://hanfupay.com/doc/merchant_info.html)
 and [order list](https://hanfupay.com/doc/merchant_orders.html) queries on the server
-and verifies the responses. No HanfuPay environment variables or payment callback
+and verifies the responses. For [V1](https://hanfupay.com/doc/v1_legacy_api.html),
+the connector only calls `act=orders` over HTTPS on the HanfuPay origin. V1
+uses one-based pages and has no V2 response signature. Keep the key private.
+The merchant key may authorize other operations outside DataOcean.
+The default sends credentials in a form body. If the provider rejects it,
+**Use V1 query parameters** explicitly selects the documented GET request.
+The resulting URL contains the key and may be recorded in provider access logs.
+There is no automatic switch to GET. No HanfuPay environment variables or payment callback
 changes are needed. Recharge analytics events are excluded from revenue.
 
 Each sync covers up to four pages of 50 orders. Automatic sync runs every minute,
 refreshing the newest page and cycling through older orders to catch refunds.
-Revenue uses the active merchant's paid CNY amount less refunds, attributed to
+Revenue uses the active merchant's paid CNY amount less refunds reported by the
+order list, attributed to
 the payment day in Shanghai. Unpaid, fully refunded, frozen and preauthorized
 orders contribute zero. Orders are keyed by PID and platform trade number.
 The revenue overview uses the existing currency conversion settings.
 
-Keys are never returned by the API. Leave either key blank to keep it when
-editing the same PID. Changing PID requires both keys. Prior merchants' orders
+Keys are never returned by the API. Leave a key blank to keep it for the
+same PID, API version and transport. Changing any of these requires entering
+the applicable credentials again. Prior merchants' orders
 remain stored and are excluded from reports. A failed save preserves the
 previous connection.
 
@@ -329,7 +338,7 @@ Fugue mounts a read-only secret file at `/app/.dataocean/connectors.key`
 containing 32 random bytes encoded as Base64. Docker Compose mounts the
 `connector_keys` volume at `/app/.dataocean`, where the server can create this
 file on first save. Keep a separate protected backup of this file. If the
-file is lost, provision a new key and re-enter both merchant keys in the
+file is lost, provision a new key and re-enter the merchant credentials in the
 source settings. Never replace a working server key during an upgrade.
 
 ## Creem Setup

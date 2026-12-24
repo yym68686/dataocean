@@ -320,8 +320,8 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
                   <p className="explain">
                     {admin
                       ? l(
-                          "填写商户号、商户私钥和平台公钥，验证后即可将汉付订单计入总收入。",
-                          "Enter your merchant ID, merchant private key and platform public key to include HanfuPay in total revenue.",
+                          "填写商户号，选择 V2 RSA 或 V1 MD5。保存并同步后，汉付实收金额将计入总收入。",
+                          "Enter your merchant ID and choose V2 RSA or V1 MD5. Save and sync to include HanfuPay in total revenue.",
                         )
                       : l("请管理员配置汉付 Pay。", "Ask an admin to configure HanfuPay.")}
                   </p>
@@ -350,7 +350,15 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
               </div>
               <div>
                 <dt>{l("授权方式", "Authorization")}</dt>
-                <dd>{te("auth", source.auth)}</dd>
+                <dd>
+                  {source.kind !== "hanfupay"
+                    ? te("auth", source.auth)
+                    : !hanfu?.authMode
+                      ? "V2 RSA / V1 MD5"
+                      : hanfu.authMode === "rsa"
+                        ? "V2 · RSA"
+                        : "V1 · MD5"}
+                </dd>
               </div>
               <div>
                 <dt>{l("刷新间隔", "Refresh")}</dt>

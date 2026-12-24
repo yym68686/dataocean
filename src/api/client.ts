@@ -11,16 +11,19 @@ import type {
 } from "../domain/types";
 
 const TOKEN_STORAGE_KEY = "dataocean-session-token";
+export type HanfuPayAuthMode = "rsa" | "md5" | "md5-query";
 export type HanfuPaySettings = {
   pid: string;
-  merchantPrivateKey: string;
-  platformPublicKey: string;
   syncEnabled: boolean;
   revision?: string;
-};
+} & (
+  | { authMode: "rsa"; merchantPrivateKey: string; platformPublicKey: string }
+  | { authMode: "md5" | "md5-query"; merchantKey: string }
+);
 
 export type HanfuPayStatus = {
   configured: boolean;
+  authMode: HanfuPayAuthMode | null;
   keyStorage?: "ready" | "uninitialized" | "unavailable";
   pid?: string;
   revision?: string;
@@ -247,7 +250,7 @@ export const apiClient = {
   },
 
   testHanfuPay(input: HanfuPaySettings) {
-    return request<{ ok: boolean }>("/api/connectors/hanfupay/test", {
+    return request<{ ok: boolean; firstPageCount: number }>("/api/connectors/hanfupay/test", {
       method: "POST",
       body: JSON.stringify(input),
       redirect: "error",

@@ -595,6 +595,9 @@
     padding-bottom: 6px;
   }
 }
+.hanfu-settings .switch button {
+  flex: 1;
+}
 .hanfu-settings .hanfu-auto,
 .hanfu-hint {
   display: flex;

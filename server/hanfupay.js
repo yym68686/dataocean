@@ -82,12 +82,14 @@ async function storeBatch(client, pid, batch) {
 export function createHanfuPayConnector(vault = connectorVault()) {
   let pending;
   let timer;
-  const context = (pid) => "hanfupay:v1:" + pid;
+  // Preserve existing V2 ciphertext. Bind each V1 key to both the merchant
+  // and the administrator's choice of where it may be transmitted.
+  const context = (pid, mode) => (mode === "rsa" ? "hanfupay:v1:" + pid : "hanfupay:" + mode + ":v1:" + pid);
   async function decrypt(row) {
     try {
-      return await vault.open(context(row.pid), row.sealed_keys);
+      return await vault.open(context(row.pid, row.auth_mode), row.sealed_keys);
     } catch {
-      throw new HanfuPayError("HanfuPay saved keys unavailable. Enter both keys again", 409);
+      throw new HanfuPayError("HanfuPay saved credentials unavailable. Enter the credentials again", 409);
     }
   }
 
@@ -96,36 +98,48 @@ export function createHanfuPayConnector(vault = connectorVault()) {
     if (!/^[1-9]\d{0,17}$/.test(pid)) throw new HanfuPayError("Invalid HanfuPay merchant ID", 400);
     const current = await settings();
     if ((current?.revision ?? null) !== (input.revision ?? null)) throw changed();
+    const authMode = input.authMode ?? "rsa";
+    if (!["rsa", "md5", "md5-query"].includes(authMode)) {
+      throw new HanfuPayError("Invalid HanfuPay authorization mode", 400);
+    }
+    const rsa = authMode === "rsa";
     const keys = {};
-    for (const name of ["merchantPrivateKey", "platformPublicKey"]) {
+    const names = rsa ? ["merchantPrivateKey", "platformPublicKey"] : ["merchantKey"];
+    for (const name of names) {
       if (typeof (input[name] ?? "") !== "string") throw new HanfuPayError("Invalid HanfuPay keys", 400);
       keys[name] = input[name]?.trim();
     }
-    if (!keys.merchantPrivateKey || !keys.platformPublicKey) {
-      if (current?.pid !== pid) throw new HanfuPayError("Enter both HanfuPay keys for this merchant", 400);
+    if (names.some((name) => !keys[name])) {
+      if (current?.pid !== pid || current.auth_mode !== authMode) {
+        throw new HanfuPayError(
+          rsa ? "Enter both HanfuPay keys for this merchant" : "Enter the HanfuPay V1 merchant key",
+          400,
+        );
+      }
       const saved = await decrypt(current);
-      keys.merchantPrivateKey ||= saved.merchantPrivateKey;
-      keys.platformPublicKey ||= saved.platformPublicKey;
+      for (const name of names) keys[name] ||= saved[name];
     }
-    const config = { pid, ...parseHanfuPayKeys(keys) };
-    await verifyMerchant(config);
-    return { config, keys, current };
+    const config = { pid, ...parseHanfuPayKeys(keys, authMode) };
+    // The V1 merchant profile returns settlement details and echoes the
+    // secret. Validate this connection solely through the order list.
+    if (rsa) await verifyMerchant(config);
+    return { config, keys, current, authMode };
   }
 
   async function check(input) {
     const { config } = await candidate(input);
-    await readHanfuPayPage(config, 0);
-    return { ok: true };
+    const rows = await readHanfuPayPage(config, 0);
+    return { ok: true, firstPageCount: rows.length };
   }
 
   async function save(input, userId) {
     if (typeof input.syncEnabled !== "boolean") throw new HanfuPayError("Invalid HanfuPay sync setting", 400);
-    const { config, keys, current } = await candidate(input);
+    const { config, keys, current, authMode } = await candidate(input);
     const { pid } = config;
     const batch = await readBatch(config);
     let sealed;
     try {
-      sealed = await vault.seal(context(pid), keys);
+      sealed = await vault.seal(context(pid, authMode), keys);
     } catch {
       throw new HanfuPayError("HanfuPay key storage unavailable", 503);
     }
@@ -134,15 +148,15 @@ export function createHanfuPayConnector(vault = connectorVault()) {
     return transaction(async (client) => {
       const write = await client.query(
         `
-        insert into hanfupay_settings as h (pid, sealed_keys, revision, sync_enabled)
-        values ($1, $2, $3, $4)
+        insert into hanfupay_settings as h (pid, sealed_keys, revision, sync_enabled, auth_mode)
+        values ($1, $2, $3, $4, $6)
         on conflict (singleton) do update set
           pid = excluded.pid, sealed_keys = excluded.sealed_keys, revision = excluded.revision,
-          sync_enabled = excluded.sync_enabled, updated_at = now(),
-          last_full_sync_at = case when h.pid = excluded.pid then h.last_full_sync_at end
+          sync_enabled = excluded.sync_enabled, auth_mode = excluded.auth_mode, updated_at = now(),
+          last_full_sync_at = case when h.pid = excluded.pid and h.auth_mode = excluded.auth_mode then h.last_full_sync_at end
         where h.revision = $5
       `,
-        [pid, sealed, randomUUID(), input.syncEnabled, current?.revision ?? null],
+        [pid, sealed, randomUUID(), input.syncEnabled, current?.revision ?? null, authMode],
       );
       if (!write.rowCount) throw changed();
       await client.query(
@@ -161,7 +175,7 @@ export function createHanfuPayConnector(vault = connectorVault()) {
     if (scheduled && !current?.sync_enabled) return;
     if (!current) throw new HanfuPayError("HanfuPay is not configured", 409);
     try {
-      const config = { pid: current.pid, ...parseHanfuPayKeys(await decrypt(current)) };
+      const config = { pid: current.pid, ...parseHanfuPayKeys(await decrypt(current), current.auth_mode) };
       const batch = await readBatch(config, Number(current.history_offset));
       return await transaction(async (client) => {
         const same = await client.query(
@@ -207,6 +221,7 @@ export function createHanfuPayConnector(vault = connectorVault()) {
     const row = await hanfuPayTotals();
     return {
       configured: !!row,
+      authMode: row?.auth_mode ?? null,
       ...(admin && { keyStorage: await vault.state() }),
       ...(admin && row && { pid: row.pid, revision: row.revision }),
       scheduler: { enabled: !!row?.sync_enabled, running: !!pending, lastError: row?.last_error ?? null },
@@ -225,7 +240,7 @@ export const hanfuPay = createHanfuPayConnector();
 
 export const hanfuPayTotals = singleFlight(async () => {
   const result = await revenuePool.query(`
-    select h.pid, h.revision, h.sync_enabled, h.last_error, h.last_full_sync_at, h.last_success_at,
+    select h.pid, h.revision, h.auth_mode, h.sync_enabled, h.last_error, h.last_full_sync_at, h.last_success_at,
       count(o.trade_no) filter (where o.status = 1 and o.net_cents > 0) as paid_orders,
       coalesce(sum(o.net_cents),0) / 100.0 as total,
       coalesce(sum(o.net_cents) filter (where (o.paid_at at time zone 'Asia/Shanghai')::date =
