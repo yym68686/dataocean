@@ -171,6 +171,15 @@ Yizhifu:
 - `GET /api/connectors/yizhifu/orders`
 - `GET /api/connectors/yizhifu/notify`
 
+Morlane
+
+- `GET /api/connectors/morlane/status` returns sync health, payment counts and totals. Administrators also see the merchant ID, revision, expiry and vault availability.
+- `POST /api/connectors/morlane/test` checks the live key and previews the first page. It returns the associated merchant ID without saving the secret.
+- `PUT /api/connectors/morlane/settings` verifies the tested merchant ID, encrypts the key and imports the first page in one transaction.
+- `POST /api/connectors/morlane/sync` continues an unfinished import or checks for changes.
+
+Testing, saving and syncing require an administrator.
+
 HanfuPay
 
 - `GET /api/connectors/hanfupay/status` exposes sync health and totals to signed-in users. Only administrators see the merchant ID and revision.
@@ -303,6 +312,17 @@ https://dataocean.fugue.pro/api/connectors/yizhifu/notify
 The callback verifies the Yizhifu RSA signature and stores only successful paid
 orders. If changing the existing payment application is difficult, leave the
 current callback untouched and rely on `YIZHIFU_SYNC_ENABLED=true` scheduled sync.
+
+## Morlane Setup
+
+1. In [Morlane Developers](https://morlane.fugue.pro/developers), create a dedicated **live** key. Select **Read payments only**. DataOcean checks the key's own metadata and requires exactly `payments:read`.
+2. In DataOcean, open **Data sources → Morlane → Configure Morlane**. Enter the key and select **Test connection**. Check the merchant ID and expiry. Enable **Include only 0-0 top-ups** to limit the query to `metadata.source=0-0` and `metadata.purpose=top_up`. This changes reporting coverage. The key itself can read payments for the entire merchant.
+3. Choose **Save and sync**. Open **Morlane Revenue** for payment details and processing fees. The overview includes eligible payments in total revenue, today's revenue, transaction count, daily revenue and recent entries. The source page shows the last complete import and the expiry date.
+4. To renew, test and save a new read-only key before revoking the old one. Leave the field blank to reuse the stored key. The server uses the same persistent connector vault as HanfuPay. No merchant environment variables or changes to 0-0 are needed.
+
+The connector calls only `GET /api/v1/api-keys/self` and `GET /api/v1/payments` on the Morlane HTTPS origin. It never stores complete API responses, customer emails, IPs or wallet addresses. Payments are keyed by merchant and payment ID. The initial page contains up to 100 payments. Each minute, up to three pages are read with a durable cursor. The final page advances the checkpoint. Incremental reads overlap by two minutes, with a daily full scan to reconcile late updates. Failed requests retain previously committed data.
+
+USDC and USDT use the workspace's 1:1 USD convention. Exact payments use received amounts after settlement. Variable payments use cumulative credited amounts, including partial and late credits. Revenue excludes internal funding, reversed credits and completed refunds. Refunds in progress count until confirmed. Fees are shown separately. Shanghai calendar days use confirmed receipt times when the receipts reconcile exactly, otherwise the first confirmation or recorded payment update. Analytics events do not generate additional revenue.
 
 ## HanfuPay Setup
 

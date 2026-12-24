@@ -9,6 +9,7 @@ export type DataSourceKind =
   | "zhupay"
   | "yizhifu"
   | "hanfupay"
+  | "morlane"
   | "creem"
   | "sub2api"
   | "nl2pcb"

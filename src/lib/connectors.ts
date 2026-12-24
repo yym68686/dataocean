@@ -1,9 +1,10 @@
-import { apiClient, type HanfuPayStatus } from "../api/client";
+import { apiClient, type HanfuPayStatus, type MorlaneStatus } from "../api/client";
 import { rawCurrency } from "./format";
 import type { DataSource } from "../domain/types";
 
 export type Report = {
   hanfuPay?: HanfuPayStatus;
+  morlane?: MorlaneStatus;
   configured?: boolean;
   scheduler?: { enabled: boolean; lastError: string | null };
   warning?: string | null;
@@ -35,6 +36,25 @@ export async function sourceReport(source: DataSource, admin: boolean): Promise<
           ? [
               ["Project", project.name],
               ["Events", project.eventCount],
+            ]
+          : [],
+      };
+    }
+    case "morlane": {
+      const info = await apiClient.getMorlaneStatus();
+      return {
+        morlane: info,
+        configured: info.configured,
+        updated: info.lastSyncAt,
+        scheduler: info.configured ? info.scheduler : undefined,
+        warning: info.keyStorage === "unavailable" ? "Morlane key storage unavailable" : info.warnings[0],
+        values: info.configured
+          ? [
+              ["Morlane payments", info.payments],
+              ["Paid Orders", info.paidOrders],
+              ["Revenue after refunds", rawCurrency(info.totalUsd, "USD", "en-US", true)],
+              ["Processing Fees", rawCurrency(info.feesUsd, "USD", "en-US", true)],
+              ["Refunded Amount", rawCurrency(info.refundedUsd, "USD", "en-US", true)],
             ]
           : [],
       };
@@ -129,6 +149,7 @@ export async function sourceReport(source: DataSource, admin: boolean): Promise<
 
 export const syncActions: Partial<Record<DataSource["kind"], () => Promise<{ ok: boolean }>>> = {
   hanfupay: apiClient.syncHanfuPay,
+  morlane: apiClient.syncMorlane,
   zhupay: apiClient.syncZhupay,
   yizhifu: apiClient.syncYizhifu,
   sub2api: apiClient.syncSub2Api,

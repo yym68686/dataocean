@@ -1,3 +1,46 @@
+const morlaneSource = {
+  id: "morlane-payments",
+  name: "Morlane",
+  kind: "morlane",
+  status: "waiting",
+  description: "Live USDC and USDT payments, excluding confirmed refunds and internal funding.",
+  endpoint: "https://morlane.fugue.pro/api/v1/payments",
+  auth: "api-key",
+  refreshIntervalMs: 60000,
+  lastSyncAt: "",
+  owner: "Revenue",
+  fields: [
+    { key: "received_at", label: "Payment Time", type: "time" },
+    { key: "status", label: "Status", type: "string" },
+    { key: "channel", label: "Asset and network", type: "string" },
+    { key: "source", label: "Source", type: "string" },
+    { key: "amount", label: "Credited Amount", type: "number" },
+    { key: "fee", label: "Processing Fees", type: "number" },
+    { key: "value", label: "Revenue after refunds", type: "number" },
+    { key: "payment_id", label: "Payment ID", type: "string" },
+    { key: "order_id", label: "Order ID", type: "string" },
+    { key: "request_id", label: "Merchant Reference", type: "string" },
+  ],
+};
+
+const morlaneMetrics = [
+  ["total_revenue", "Revenue after refunds", "Credited USDC and USDT less confirmed refunds, before fees."],
+  ["today_revenue", "Today Revenue", "Payments credited today in Shanghai time."],
+  ["total_orders", "Paid Orders", "Distinct Morlane payments with a positive credit after refunds."],
+  ["fees", "Processing Fees", "Morlane fees on credited payments, shown separately from revenue."],
+  ["revenue_trend", "Daily Revenue", "Daily credited revenue, excluding refunded transactions."],
+  ["recent_orders", "Morlane payments", "Latest 200 payments, including pending payments and refunds."],
+  ["refunds", "Refunded Amount", "Confirmed Morlane refunds already excluded from revenue."],
+].map(([suffix, name, description]) => ({
+  id: "metric-morlane-" + suffix.replaceAll("_", "-"),
+  key: "morlane_" + suffix, name, description, dataSourceId: morlaneSource.id, field: "value",
+  timeField: suffix === "recent_orders" ? "received_at" : "timestamp",
+  aggregation: suffix === "revenue_trend" ? "sum" : "latest",
+  format: suffix === "total_orders" ? "number" : "currency",
+  ...(suffix !== "total_orders" && { unit: "USD" }),
+  dimensions: ["channel", "source", "status"],
+}));
+
 const hanfuPaySource = {
   id: "hanfupay-payments",
   name: "HanfuPay",
@@ -40,29 +83,35 @@ const hanfuPayMetrics = [
   dimensions: ["channel"],
 }));
 
-const hanfuPayDashboard = {
-  id: "dashboard-hanfupay-revenue",
-  name: "HanfuPay Revenue",
-  description: "HanfuPay net revenue, refunds and order details.",
-  dataSourceId: hanfuPaySource.id,
-  teamId: "team-core",
-  defaultTimeRange: "1m",
-  refreshIntervalMs: 60000,
-  panels: hanfuPayMetrics.map((metric, index) => {
-    const trend = metric.key === "hanfupay_revenue_trend";
-    const table = metric.key === "hanfupay_recent_orders";
-    return {
-      id: metric.id.replace("metric-", "panel-"),
-      title: metric.name,
-      description: metric.description,
-      renderer: trend ? "lightweight-timeseries" : table ? "table" : "kpi",
-      query: { dataSourceId: hanfuPaySource.id, metric: metric.key, timeRange: trend || table ? "1m" : "all",
-        refreshIntervalMs: hanfuPaySource.refreshIntervalMs },
-      encoding: trend ? { x: "timestamp", y: "value" } : table ? {} : { value: "value" },
-      layout: index < 4 ? { x: index * 3, y: 0, w: 3, h: 1 } : { x: 0, y: trend ? 1 : 5, w: 12, h: trend ? 4 : 3 },
-    };
-  }),
-};
+function paymentDashboard(source, name, description, metrics) {
+  return {
+    id: "dashboard-" + source.kind + "-revenue",
+    name,
+    description,
+    dataSourceId: source.id,
+    teamId: "team-core",
+    defaultTimeRange: "1m",
+    refreshIntervalMs: 60000,
+    panels: metrics.map((metric, index) => {
+      const trend = metric.key.endsWith("_revenue_trend");
+      const table = metric.key.endsWith("_recent_orders");
+      return {
+        id: metric.id.replace("metric-", "panel-"),
+        title: metric.name,
+        description: metric.description,
+        renderer: trend ? "lightweight-timeseries" : table ? "table" : "kpi",
+        query: { dataSourceId: source.id, metric: metric.key, timeRange: trend || table ? "1m" : "all",
+          refreshIntervalMs: source.refreshIntervalMs },
+        encoding: trend ? { x: "timestamp", y: "value" } : table ? {} : { value: "value" },
+        layout: index < 4 ? { x: index * 3, y: 0, w: 3, h: 1 } : { x: 0, y: trend ? 1 : 5, w: 12, h: trend ? 4 : 3 },
+      };
+    }),
+  };
+}
+const hanfuPayDashboard = paymentDashboard(hanfuPaySource, "HanfuPay Revenue",
+  "HanfuPay net revenue, refunds and order details.", hanfuPayMetrics);
+const morlaneDashboard = paymentDashboard(morlaneSource, "Morlane Revenue",
+  "Stablecoin receipts, fees and payment details.", morlaneMetrics.slice(0, 6));
 
 const dataSources = [
   {
@@ -170,6 +219,7 @@ const dataSources = [
     ],
   },
   hanfuPaySource,
+  morlaneSource,
   {
     id: "manual-revenue",
     name: "Manual Revenue",
@@ -1202,6 +1252,7 @@ const dashboards = [
     panels: yizhifuPanels,
   },
   hanfuPayDashboard,
+  morlaneDashboard,
   {
     id: "dashboard-creem-revenue",
     name: "Creem Revenue",
@@ -1237,7 +1288,7 @@ const dashboards = [
 
 export const defaultAppState = {
   dataSources,
-  metrics: [...metrics, ...hanfuPayMetrics],
+  metrics: [...metrics, ...hanfuPayMetrics, ...morlaneMetrics],
   activeDashboardId: "dashboard-command-center",
   dashboards,
   alerts: [],

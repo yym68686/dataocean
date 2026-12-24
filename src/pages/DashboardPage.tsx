@@ -106,8 +106,11 @@ export default function DashboardPage() {
           </>
         }
       />
-      {source?.kind === "hanfupay" && board.panels.every((p) => p.query.dataSourceId === source.id) ? (
-        <HanfuPayBoard sourceId={source.id}>{panels}</HanfuPayBoard>
+      {(source?.kind === "hanfupay" || source?.kind === "morlane") &&
+      board.panels.every((p) => p.query.dataSourceId === source.id) ? (
+        <PaymentBoard sourceId={source.id} morlane={source.kind === "morlane"}>
+          {panels}
+        </PaymentBoard>
       ) : (
         panels
       )}
@@ -143,10 +146,21 @@ export default function DashboardPage() {
   );
 }
 
-function HanfuPayBoard({ sourceId, children }: { sourceId: string; children: React.ReactNode }) {
+function PaymentBoard({
+  sourceId,
+  morlane,
+  children,
+}: {
+  sourceId: string;
+  morlane: boolean;
+  children: React.ReactNode;
+}) {
   const { admin, revision } = useWorkspace();
   const { l } = useI18n();
-  const { loading, value } = useResource(apiClient.getHanfuPayStatus, String(revision));
+  const { loading, value } = useResource<{ configured: boolean }>(
+    morlane ? apiClient.getMorlaneStatus : apiClient.getHanfuPayStatus,
+    sourceId + revision,
+  );
   if (loading && !value) return <Busy />;
   // Keep the last imported results available if the status check fails.
   if (value?.configured !== false) return children;
@@ -154,14 +168,26 @@ function HanfuPayBoard({ sourceId, children }: { sourceId: string; children: Rea
     <section className="card">
       <Empty
         icon={CreditCard}
-        title={l("尚未连接汉付 Pay", "HanfuPay is not connected")}
+        title={
+          morlane
+            ? l("尚未连接 Morlane", "Morlane is not connected")
+            : l("尚未连接汉付 Pay", "HanfuPay is not connected")
+        }
         note={
-          admin
+          morlane
             ? l(
-                "在数据源中填写商户号和密钥，保存后即可查看订单和净收入。",
-                "Connect your merchant account in Data sources to see orders and net revenue.",
+                "管理员可在数据源中填写仅读取支付的 live 密钥。",
+                "An administrator can connect a live payments:read key in Data sources.",
               )
-            : l("请管理员在数据源中配置汉付 Pay。", "Ask an administrator to connect HanfuPay in Data sources.")
+            : admin
+              ? l(
+                  "在数据源中填写商户号和密钥，保存后即可查看订单和净收入。",
+                  "Connect your merchant account in Data sources to see orders and net revenue.",
+                )
+              : l(
+                  "请管理员在数据源中配置汉付 Pay。",
+                  "Ask an administrator to connect HanfuPay in Data sources.",
+                )
         }
       >
         <a className="btn primary" href={href("sources", sourceId)}>

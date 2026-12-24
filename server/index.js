@@ -19,7 +19,9 @@ import {
   queryManualRevenueMetric,
   updateManualRevenueEntry,
 } from "./manualRevenue.js";
-import { queryHanfuPayMetric, queryRevenueMetric } from "./revenue.js";
+import { morlane } from "./morlane.js";
+import { MorlaneError } from "./morlane-api.js";
+import { queryMorlaneMetric, queryHanfuPayMetric, queryRevenueMetric } from "./revenue.js";
 import { hanfuPay } from "./hanfupay.js";
 import { HanfuPayError } from "./hanfupay-api.js";
 import {
@@ -93,7 +95,7 @@ app.disable("x-powered-by");
 app.use(express.json({
   limit: "2mb",
   verify: (req, _res, buffer) => {
-    if (!req.path.startsWith("/api/connectors/hanfupay/")) req.rawBody = buffer.toString("utf8");
+    if (!/^\/api\/connectors\/(hanfupay|morlane)\//i.test(req.path)) req.rawBody = buffer.toString("utf8");
   },
 }));
 app.use((req, res, next) => {
@@ -146,6 +148,10 @@ const apiSpec = {
     "GET /api/connectors/yizhifu/summary",
     "GET /api/connectors/yizhifu/orders",
     "GET /api/connectors/yizhifu/notify",
+    "GET /api/connectors/morlane/status",
+    "POST /api/connectors/morlane/test",
+    "PUT /api/connectors/morlane/settings",
+    "POST /api/connectors/morlane/sync",
     "GET /api/connectors/hanfupay/status",
     "POST /api/connectors/hanfupay/test",
     "PUT /api/connectors/hanfupay/settings",
@@ -408,6 +414,11 @@ app.post("/api/query/panel", requireAuth, asyncRoute(async (req, res) => {
     return;
   }
 
+  if (dataSource.kind === "morlane") {
+    res.json(await queryMorlaneMetric({ dataSource, metric, query: panel.query }));
+    return;
+  }
+
   if (dataSource.kind === "hanfupay") {
     res.json(await queryHanfuPayMetric({ dataSource, metric, query: panel.query }));
     return;
@@ -503,25 +514,27 @@ app.get("/api/connectors/yizhifu/notify", asyncRoute(async (req, res) => {
   res.type("text/plain").send("success");
 }));
 
-app.use("/api/connectors/hanfupay", (_req, res, next) => {
-  res.set("Cache-Control", "private, no-store");
-  next();
-});
-app.get("/api/connectors/hanfupay/status", requireAuth, asyncRoute(async (req, res) => {
-  const admin = req.auth.user.role === "admin" && req.auth.apiKeyScope !== "user";
-  res.json(await hanfuPay.status(admin));
-}));
-app.post("/api/connectors/hanfupay/test", requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  assertObject(req.body);
-  res.json(await hanfuPay.check(req.body));
-}));
-app.put("/api/connectors/hanfupay/settings", requireAuth, requireAdmin, asyncRoute(async (req, res) => {
-  assertObject(req.body);
-  res.json(await hanfuPay.save(req.body, req.auth.user.id));
-}));
-app.post("/api/connectors/hanfupay/sync", requireAuth, requireAdmin, asyncRoute(async (_req, res) => {
-  res.json(await hanfuPay.sync());
-}));
+for (const [path, connector] of [["/api/connectors/hanfupay", hanfuPay], ["/api/connectors/morlane", morlane]]) {
+  app.use(path, (_req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    next();
+  });
+  app.get(path + "/status", requireAuth, asyncRoute(async (req, res) => {
+    const admin = req.auth.user.role === "admin" && req.auth.apiKeyScope !== "user";
+    res.json(await connector.status(admin));
+  }));
+  app.post(path + "/test", requireAuth, requireAdmin, asyncRoute(async (req, res) => {
+    assertObject(req.body);
+    res.json(await connector.check(req.body));
+  }));
+  app.put(path + "/settings", requireAuth, requireAdmin, asyncRoute(async (req, res) => {
+    assertObject(req.body);
+    res.json(await connector.save(req.body, req.auth.user.id));
+  }));
+  app.post(path + "/sync", requireAuth, requireAdmin, asyncRoute(async (_req, res) => {
+    res.json(await connector.sync());
+  }));
+}
 
 app.get("/api/connectors/creem/status", requireAuth, asyncRoute(async (_req, res) => {
   res.json(await getCreemStatus());
@@ -652,6 +665,12 @@ app.use((req, res) => {
 
 app.use((error, req, res, _next) => {
   const status = Number(error.status ?? 500);
+  if (req.path.toLowerCase().startsWith("/api/connectors/morlane/")) {
+    const message = error instanceof MorlaneError ? error.message :
+      status < 500 ? "Invalid Morlane settings" : "Morlane synchronization failed";
+    res.status(status).set("Cache-Control", "no-store").json({ error: { message } });
+    return;
+  }
   if (req.path.toLowerCase().startsWith("/api/connectors/hanfupay/")) {
     const message = error instanceof HanfuPayError ? error.message :
       status < 500 ? "Invalid HanfuPay request" : "HanfuPay synchronization failed";
@@ -676,6 +695,7 @@ app.listen(port, "0.0.0.0", () => {
   startZhupayScheduler();
   startYizhifuScheduler();
   hanfuPay.start();
+  morlane.start();
   startCreemScheduler();
   startNl2PcbScheduler();
 });

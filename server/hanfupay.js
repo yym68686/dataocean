@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { pool, revenuePool } from "./database.js";
+import { pool, revenuePool, transaction } from "./database.js";
 import { connectorVault } from "./connectorVault.js";
 import { singleFlight } from "./singleFlight.js";
 import { HanfuPayError, PAGE_SIZE, parseHanfuPayKeys, readHanfuPayPage, verifyMerchant } from "./hanfupay-api.js";
@@ -12,21 +12,6 @@ async function settings() {
   // Keep PostgreSQL microseconds for the compare-and-set after a network read.
   return (await pool.query("select *, last_success_at::text as sync_token from hanfupay_settings where singleton"))
     .rows[0];
-}
-
-async function transaction(work) {
-  const client = await pool.connect();
-  try {
-    await client.query("begin");
-    const result = await work(client);
-    await client.query("commit");
-    return result;
-  } catch (error) {
-    await client.query("rollback");
-    throw error;
-  } finally {
-    client.release();
-  }
 }
 
 // Always refresh the head, then advance a durable cursor through history.

@@ -1,4 +1,24 @@
-const hanfuMessages: Record<string, string> = {
+const connectorMessages: Record<string, string> = {
+  "Enter a live Morlane API key": "请填写 Morlane 的 live 正式环境密钥。",
+  "Invalid Morlane response": "Morlane 返回的数据不完整，本次同步未保存。",
+  "Morlane merchant or environment mismatch": "Morlane 返回的商户号或环境与密钥不符。",
+  "Grant only payments:read to the Morlane key": "请在 Morlane 创建只含 payments:read 权限的密钥，选择「仅读取支付」。",
+  "Morlane denied access. Check key and expiry": "Morlane 拒绝了访问，请检查密钥权限和有效期。",
+  "Morlane connection failed": "连接 Morlane 失败，请稍后重试。",
+  "Morlane service unavailable": "Morlane 服务暂时不可用。",
+  "Morlane cursor expired": "分页已失效，下次同步会重新读取这段时间的数据。",
+  "Morlane pagination stalled": "Morlane 返回了重复的支付页，本次更新未保存。",
+  "Morlane settings changed. Reopen settings": "Morlane 设置已变更，请重新打开连接设置。",
+  "Morlane saved key unavailable. Enter it again": "已保存的 Morlane 密钥不可用，请重新填写。",
+  "Invalid Morlane settings": "Morlane 配置无效，请检查后重试。",
+  "Test this Morlane connection first": "请先测试 Morlane 连接并核对商户号。",
+  "Morlane key storage unavailable": "无法保存 Morlane 密钥，请检查服务器的持久化存储。",
+  "Morlane is not configured": "请管理员在数据源中配置 Morlane。",
+  "Morlane synchronization failed": "Morlane 同步失败，请稍后重试。",
+  "Morlane history is still loading": "正在同步 Morlane 历史支付，目前仅包含已读取的记录。",
+  "Morlane automatic sync is off": "已关闭 Morlane 自动同步，当前数据截至上次同步。",
+  "Morlane excludes unsupported assets": "Morlane 有暂不支持的币种，目前只统计 USDC 和 USDT。",
+  "Renew the Morlane key": "Morlane 密钥将在 7 天内到期或已到期，请及时更新。",
   "HanfuPay history is still loading":
     "历史订单尚未同步完，当前收入仅包含已同步的部分。可继续手动同步或等待定时同步。",
   "HanfuPay automatic sync is off": "汉付 Pay 已关闭定时同步，统计仅包含上次同步的数据。",
@@ -28,7 +48,7 @@ const hanfuMessages: Record<string, string> = {
 };
 
 export function describeIssue(message: string, zh: boolean): string {
-  if (zh && Object.hasOwn(hanfuMessages, message)) return hanfuMessages[message];
+  if (zh && Object.hasOwn(connectorMessages, message)) return connectorMessages[message];
   if (zh && message.startsWith("Invalid HanfuPay")) return "汉付返回的订单数据格式异常，本次更新未保存。";
   const fx = message.match(/^Missing DATAOCEAN_FX_([A-Z0-9]+)_TO_([A-Z0-9]+);\s*(\S+)?/);
   if (fx) {

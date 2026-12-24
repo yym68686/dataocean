@@ -26,7 +26,9 @@ export function Records({ panel, board }: RecordsProps) {
   const [range, setRange] = useState<ChartSpec["query"]["timeRange"]>();
   const key = panel.query.metric;
   const timeRange = range ?? panel.query.timeRange;
-  const controls = ["aggregate_revenue_entries", "hanfupay_recent_orders"].includes(key) && (
+  const controls = ["aggregate_revenue_entries", "hanfupay_recent_orders", "morlane_recent_orders"].includes(
+    key,
+  ) && (
     <Select
       label={l("明细时间范围", "Record period")}
       value={timeRange}
@@ -151,12 +153,15 @@ function RecordTable({
     currencyFormatOptions,
   ).unit;
   const columns = result.columns.filter(
-    (c) => c.key !== "currency" || !result.columns.some((col) => col.key === "amount" || col.format === "currency"),
+    (c) =>
+      c.key !== "currency" ||
+      !result.columns.some((col) => col.key === "amount" || col.format === "currency"),
   );
   function label(col: QueryColumn) {
     if (col.key === "provider") return l("来源", "Provider");
     if (col.key === "normalized_value") return l("折合 ", "In ") + display;
-    if (col.key === "amount") return l("原币金额", "Original amount");
+    if (col.key === "amount" && result.meta.dataSource?.kind !== "morlane")
+      return l("原币金额", "Original amount");
     return tx(col.label);
   }
   function cell(col: QueryColumn, row: QueryRow) {
@@ -176,7 +181,13 @@ function RecordTable({
       const text = raw === 1 ? l("已支付", "Paid") : tx(String(raw));
       return <span className="badge">{text}</span>;
     }
-    if (col.key === "amount" || (col.key === "value" && row.currency && col.format === "currency")) {
+    if (
+      col.key === "amount" ||
+      (col.key === "value" &&
+        row.currency &&
+        result.meta.dataSource?.kind !== "morlane" &&
+        col.format === "currency")
+    ) {
       return rawCurrency(Number(raw), String(row.currency || col.unit || result.meta.unit), intlLocale, true);
     }
     if (col.format || (col.type === "number" && col.key !== "group_id")) {

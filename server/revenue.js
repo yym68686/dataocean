@@ -1,3 +1,4 @@
+import { morlaneDaily, morlaneOrders, morlaneTotals, morlaneWarnings } from "./morlane.js";
 import { revenuePool } from "./database.js";
 import { singleFlight } from "./singleFlight.js";
 import { getFxRate, getReportingCurrency, normalizeCurrency, roundMoney } from "./currency.js";
@@ -131,6 +132,15 @@ async function createAggregateRevenueTrendResult({ dataSource, metric, timeRange
       addRowsToBuckets({ rows: await hanfuPayDaily(start), seriesName: "HanfuPay",
         stepSeconds, rate, seriesBuckets, totalBuckets });
     }
+  }
+
+  const morlane = await morlaneTotals();
+  if (morlane) {
+    warnings.push(...morlaneWarnings(morlane));
+    const rate = getFxRate("USD", reportingCurrency);
+    if (rate === null) warnings.push(`Missing DATAOCEAN_FX_USD_TO_${reportingCurrency}; Morlane is excluded from aggregate total.`);
+    else addRowsToBuckets({ rows: await morlaneDaily(start), seriesName: "Morlane",
+      stepSeconds, rate, seriesBuckets, totalBuckets });
   }
 
   const creem = await revenuePool.query(
@@ -349,6 +359,21 @@ async function createAggregateRevenueEntriesResult({ dataSource, metric, timeRan
     }
   }
 
+  const morlane = await morlaneTotals();
+  if (morlane) {
+    warnings.push(...morlaneWarnings(morlane));
+    const rate = getFxRate("USD", reportingCurrency);
+    if (rate === null) warnings.push(`Missing DATAOCEAN_FX_USD_TO_${reportingCurrency}; Morlane rows do not have normalized values.`);
+    for (const row of await morlaneOrders(start)) {
+      entries.push(createRevenueEntryRow({
+        receivedAt: row.paid_at, provider: "Morlane", channel: row.network,
+        currency: row.asset, amount: row.value, normalizedRate: rate, reportingCurrency,
+        note: [row.source, row.request_id || row.order_id || row.payment_id].filter(Boolean).join(" · "),
+        sourceId: row.payment_id,
+      }));
+    }
+  }
+
   const creem = await revenuePool.query(
     `
       select
@@ -535,6 +560,22 @@ const getLocalTotals = singleFlight(async (reportingCurrency) => {
     }
   }
 
+  const morlane = await morlaneTotals();
+  if (morlane) {
+    const issues = morlaneWarnings(morlane);
+    countWarnings.push(...issues);
+    warnings.push(...issues);
+    transactionCount += Number(morlane.paid_orders);
+    hasAnyData = true;
+    const rate = getFxRate("USD", reportingCurrency);
+    if (rate === null) {
+      warnings.push(`Missing DATAOCEAN_FX_USD_TO_${reportingCurrency}; Morlane is excluded from aggregate revenue.`);
+    } else {
+      totalRevenue += Number(morlane.total) * rate;
+      todayRevenue += Number(morlane.today) * rate;
+    }
+  }
+
   const creem = await revenuePool.query(`
     select
       currency,
@@ -628,6 +669,41 @@ const getRevenueTotals = singleFlight(async (reportingCurrency) => {
   };
 });
 
+export async function queryMorlaneMetric({ dataSource, metric, query }) {
+  const totals = await morlaneTotals();
+  const warnings = totals ? morlaneWarnings(totals) : ["Morlane is not configured"];
+  const meta = { dataSource, metric, unit: metric.unit, freshness: warnings.length ? "stale" : "cached",
+    warnings, generatedAt: totals?.last_success_at ?? new Date().toISOString() };
+  const columns = [
+    { key: "timestamp", label: "Time", type: "time" },
+    { key: "value", label: metric.name, type: "number", format: metric.format, unit: metric.unit },
+  ];
+  if (metric.key === "morlane_revenue_trend") {
+    const rows = totals ? await morlaneDaily(getDailyRangeWindow(query.timeRange).start) : [];
+    return { columns, meta, rows: rows.map(r => ({ timestamp: r.paid_at.getTime()/1000, value: Number(r.money) })) };
+  }
+  if (metric.key === "morlane_recent_orders") {
+    const payments = totals ? await morlaneOrders(getRangeWindow(query.timeRange).start, true) : [];
+    return {
+      columns: dataSource.fields.map(({key, label, type}) => ({
+        key, label, type, ...(["value","fee"].includes(key) && { format: "currency", unit: "USD" }),
+      })),
+      rows: payments.map(r => ({
+        received_at: Math.floor((r.paid_at || r.created_at).getTime()/1000),
+        status: r.status, channel: r.asset + " · " + r.network, source: r.source,
+        amount: Number(r.amount), currency: r.asset, fee: Number(r.fee), value: Number(r.value),
+        payment_id: r.payment_id, order_id: r.order_id, request_id: r.request_id,
+      })),
+      meta,
+    };
+  }
+  const field = { morlane_total_revenue: "total", morlane_today_revenue: "today",
+    morlane_total_orders: "paid_orders", morlane_fees: "fees", morlane_refunds: "refunds" }[metric.key];
+  if (!field) throw Object.assign(new Error("Unknown Morlane metric"), { status: 400 });
+  return { columns, meta, rows: totals ?
+    [{ timestamp: Math.floor(Date.now()/1000), value: Number(totals[field]) }] : [] };
+}
+
 export async function queryHanfuPayMetric({ dataSource, metric, query }) {
   const totals = await hanfuPayTotals();
   const warnings = totals ? hanfuPayWarnings(totals) : ["HanfuPay is not configured"];
@@ -706,7 +782,7 @@ function createRevenueEntryRow({ receivedAt, receivedAtDateOnly = false, provide
     received_at: Math.floor(new Date(receivedAt).getTime() / 1000),
     provider,
     channel: String(channel || provider),
-    amount: roundMoney(value),
+    amount: provider === "Morlane" ? value : roundMoney(value),
     currency: normalizeCurrency(currency),
     note: String(note || ""),
   };

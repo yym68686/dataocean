@@ -170,3 +170,16 @@ test("coverage messages explain missing exchange rates, unavailable sources and 
   assert.match(describeIssue("Zhupay sync failed. Stored data may be out of date.", true), /同步失败/);
   assert.equal(describeIssue("Custom warning", true), "Custom warning");
 });
+
+test("Morlane uses distinct chart colors, stablecoin units and daily time ranges", () => {
+  const source = defaultAppState.dataSources.find(s => s.kind === "morlane");
+  const board = boards(defaultAppState).find(b => b.dataSourceId === source.id);
+  assert.equal(board.panels.length, 6);
+  for (const panel of board.panels) assert.equal(panel.renderer, rendererFor(panel.query.metric));
+  assert.deepEqual(rangesFor("morlane_revenue_trend", true).map(r => r.value), ["1w","1m","all"]);
+  const channels = ["Total","Yizhifu","Creem","Zhupay","Manual","Sub2API","HanfuPay","Morlane"];
+  const series = makeSeries(channels.map(series => ({series,timestamp:1,value:1})), "Total");
+  assert.equal(new Set(series.map(s => s.color)).size, channels.length);
+  assert.equal(convertMetricValue(5, "currency", "USDC", { displayCurrency:"CNY", rates:{ USD:{CNY:7} } }).value,35);
+  assert.match(describeIssue("Grant only payments:read to the Morlane key", true), /仅读取支付/);
+});

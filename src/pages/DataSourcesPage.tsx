@@ -16,8 +16,19 @@ import { dateLabel, interval } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { boards } from "../lib/panels";
 import { href, useResource, useWorkspace } from "../lib/workspace";
-import { Busy, Confirm, Empty, ErrorLine, Heading, IconButton, Mark, SearchField, Spinner } from "../ui/common";
+import {
+  Busy,
+  Confirm,
+  Empty,
+  ErrorLine,
+  Heading,
+  IconButton,
+  Mark,
+  SearchField,
+  Spinner,
+} from "../ui/common";
 import { MetricList } from "../ui/MetricList";
+import { MorlaneSettings } from "../ui/MorlaneSettings";
 import { HanfuPaySettings } from "../ui/HanfuPaySettings";
 import "../styles/workspace.css";
 
@@ -93,7 +104,11 @@ function SourceCard({ source, reload }: { source: DataSource; reload: number }) 
     <a className="card source" href={href("sources", source.id)}>
       <div className="between">
         <Mark kind={source.kind} />
-        {report.loading ? <Spinner /> : <StateLabel value={report.value} error={report.error} source={source} />}
+        {report.loading ? (
+          <Spinner />
+        ) : (
+          <StateLabel value={report.value} error={report.error} source={source} />
+        )}
       </div>
       <div>
         <h2>
@@ -145,11 +160,13 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
   const [confirm, setConfirm] = useState(false);
   const [editing, setEditing] = useState(false);
   const hanfu = value?.hanfuPay;
+  const morlane = value?.morlane;
+  const connection = morlane ?? hanfu;
   useEffect(() => {
-    if (!hanfu?.scheduler.enabled || editing || confirm || report.loading) return;
+    if (!connection?.scheduler.enabled || editing || confirm || report.loading) return;
     const timer = window.setTimeout(report.reload, 60000);
     return () => window.clearTimeout(timer);
-  }, [hanfu, editing, confirm, report.loading]);
+  }, [connection, editing, confirm, report.loading]);
   const sync = syncActions[source.kind];
   const dashboards = boards(data).filter(
     (d) => d.dataSourceId === source.id || d.panels.some((p) => p.query.dataSourceId === source.id),
@@ -190,14 +207,18 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
             >
               <RefreshCw className={report.loading ? "spin" : ""} />
             </IconButton>
-            {admin && hanfu && (
+            {admin && connection && (
               <button
-                className={hanfu.configured ? "btn" : "btn primary"}
-                disabled={report.loading || hanfu.keyStorage === "unavailable"}
+                className={connection.configured ? "btn" : "btn primary"}
+                disabled={report.loading || connection.keyStorage === "unavailable"}
                 onClick={() => setEditing(true)}
               >
                 <Settings2 />
-                {hanfu.configured ? l("连接设置", "Edit connection") : l("配置汉付 Pay", "Configure HanfuPay")}
+                {connection.configured
+                  ? l("连接设置", "Edit connection")
+                  : morlane
+                    ? l("配置 Morlane", "Configure Morlane")
+                    : l("配置汉付 Pay", "Configure HanfuPay")}
               </button>
             )}
             {admin && sync && value?.configured && (
@@ -206,7 +227,7 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
                 {l("立即同步", "Sync now")}
               </button>
             )}
-            {target && !(hanfu && !hanfu.configured) && (
+            {target && !(connection && !connection.configured) && (
               <a className="btn primary" href={target}>
                 {source.kind === "manual"
                   ? l("手动收入", "Open ledger")
@@ -221,7 +242,11 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
       >
         <div className="tabs">
           {menu.map(([key, label]) => (
-            <a key={key} href={href("sources", source.id, key)} aria-current={tab === key ? "page" : undefined}>
+            <a
+              key={key}
+              href={href("sources", source.id, key)}
+              aria-current={tab === key ? "page" : undefined}
+            >
               {label}
             </a>
           ))}
@@ -269,7 +294,9 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
               <ArrowRight />
             </a>
           ))}
-          {!dashboards.length && <Empty icon={LayoutDashboard} title={l("暂无关联看板", "No linked dashboards")} />}
+          {!dashboards.length && (
+            <Empty icon={LayoutDashboard} title={l("暂无关联看板", "No linked dashboards")} />
+          )}
         </div>
       ) : (
         <div className="pair">
@@ -285,6 +312,34 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
             ) : (
               <>
                 <dl className="facts">
+                  {morlane?.configured && (
+                    <>
+                      {admin && (
+                        <div>
+                          <dt>{l("商户号", "Merchant ID")}</dt>
+                          <dd>{morlane.merchantId}</dd>
+                        </div>
+                      )}
+                      <div>
+                        <dt>{l("统计范围", "Coverage")}</dt>
+                        <dd>
+                          {morlane.onlyTopups
+                            ? l("仅 0-0 充值", "0-0 top-ups only")
+                            : l("全部商户收款", "All customer payments")}
+                        </dd>
+                      </div>
+                      {admin && morlane.expiresAt && (
+                        <div>
+                          <dt>{l("密钥到期时间", "Key expiry")}</dt>
+                          <dd>{dateLabel(morlane.expiresAt, intlLocale)}</dd>
+                        </div>
+                      )}
+                      <div>
+                        <dt>{l("上次全量同步", "Last full sync")}</dt>
+                        <dd>{dateLabel(morlane.lastFullSyncAt, intlLocale)}</dd>
+                      </div>
+                    </>
+                  )}
                   {admin && hanfu?.pid && (
                     <div>
                       <dt>{l("商户号", "Merchant ID")}</dt>
@@ -316,6 +371,16 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
                     </div>
                   ))}
                 </dl>
+                {morlane && !morlane.configured && (
+                  <p className="explain">
+                    {admin
+                      ? l(
+                          "在 Morlane 建立仅读取支付的 live 密钥，测试并保存后，实收将计入总收入。",
+                          "Create a live Morlane key with only payments:read. Test and save to include receipts in revenue.",
+                        )
+                      : l("请管理员配置 Morlane。", "Ask an admin to connect Morlane.")}
+                  </p>
+                )}
                 {hanfu && !hanfu.configured && (
                   <p className="explain">
                     {admin
@@ -371,6 +436,9 @@ function SourcePage({ source, tab }: { source: DataSource; tab: string }) {
             </dl>
           </section>
         </div>
+      )}
+      {admin && morlane && editing && (
+        <MorlaneSettings status={morlane} close={() => setEditing(false)} reload={report.reload} />
       )}
       {admin && hanfu && editing && (
         <HanfuPaySettings status={hanfu} close={() => setEditing(false)} reload={report.reload} />

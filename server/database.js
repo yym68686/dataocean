@@ -65,6 +65,21 @@ export async function waitForDatabase({ retries = 30, delayMs = 1000 } = {}) {
   throw lastError;
 }
 
+export async function transaction(work) {
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const result = await work(client);
+    await client.query("commit");
+    return result;
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function migrateDatabase() {
   await pool.query(`
     create table if not exists users (
@@ -103,6 +118,56 @@ export async function migrateDatabase() {
       payload jsonb,
       created_at timestamptz not null default now()
     );
+
+    create table if not exists morlane_settings (
+      singleton boolean primary key default true check (singleton),
+      merchant_id text not null,
+      sealed_key bytea not null,
+      revision uuid not null,
+      sync_enabled boolean not null,
+      only_topups boolean not null,
+      expires_at timestamptz,
+      checkpoint timestamptz,
+      active_page jsonb,
+      last_full_sync_at timestamptz,
+      last_success_at timestamptz,
+      last_error text
+    );
+
+    -- Only live, sanitized payment data belongs here. An order may have several receipts.
+    create table if not exists morlane_payments (
+      merchant_id text not null,
+      payment_id text not null,
+      order_id text,
+      request_id text,
+      source text,
+      topup boolean not null,
+      status text not null,
+      asset text not null,
+      network text not null,
+      created_at timestamptz not null,
+      updated_at timestamptz not null,
+      paid_at timestamptz,
+      amount numeric(38,18) not null check (amount >= 0),
+      fee numeric(38,18) not null check (fee >= 0),
+      unsupported boolean not null,
+      funding boolean not null,
+      credits jsonb not null,
+      primary key (merchant_id, payment_id),
+      check (amount = 0 or paid_at is not null)
+    );
+    create index if not exists morlane_payments_date_idx on morlane_payments (merchant_id, paid_at desc);
+
+    create or replace view morlane_active_payments as
+      select p.* from morlane_payments p join morlane_settings s using (merchant_id)
+      where not p.funding and (not s.only_topups or p.topup);
+
+    -- Per-receipt dates only when they reconcile exactly to the payment total.
+    create or replace view morlane_income as
+      select p.payment_id, coalesce(c.at, p.paid_at) as paid_at, coalesce(c.money, p.amount) as money
+      from morlane_active_payments p
+      left join lateral jsonb_to_recordset(p.credits) as c(at timestamptz, money numeric) on true
+      where p.amount > 0 and p.status <> 'refunded';
 
     create table if not exists hanfupay_settings (
       singleton boolean primary key default true check (singleton),

@@ -47,6 +47,7 @@
   --plot5: #e4b642;
   --plot6: #63bccc;
   --plot7: #cb5184;
+  --plot8: #657f24;
   color-scheme: light;
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
@@ -84,6 +85,7 @@
   --plot4: #ba9bec;
   --plot5: #f4c34c;
   --plot7: #f684af;
+  --plot8: #b2d66d;
   --shadow: 0 12px 45px #020a0d55, 0 2px 6px #06131042;
 }
 * {
@@ -539,6 +541,10 @@ a.btn:not(.primary):hover {
 .mark svg {
   width: 21px;
   height: 21px;
+}
+.mark[data-kind="morlane"] {
+  color: var(--plot8);
+  background: color-mix(in srgb, var(--plot8) 12%, transparent);
 }
 .mark[data-kind="hanfupay"] {
   color: var(--plot7);

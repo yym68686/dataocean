@@ -84,7 +84,7 @@ export function HanfuPaySettings({
 
   return (
     <Modal title={l("配置汉付 Pay", "Configure HanfuPay")} close={close} busy={task.busy}>
-      <form className="fields hanfu-settings" autoComplete="off" onSubmit={submit} onInput={clearFeedback}>
+      <form className="fields connector-settings" autoComplete="off" onSubmit={submit} onInput={clearFeedback}>
         <div className="switch" role="group" aria-label={l("接口版本", "API version")}>
           <button type="button" disabled={task.busy} aria-pressed={rsa} onClick={() => choose("rsa")}>
             V2 · RSA
@@ -170,7 +170,7 @@ export function HanfuPaySettings({
               />
             </label>
             <div className="field">
-              <label className="hanfu-auto">
+              <label className="connector-auto">
                 <input
                   type="checkbox"
                   checked={authMode === "md5-query"}
@@ -179,7 +179,7 @@ export function HanfuPaySettings({
                 />
                 {l("按 V1 文档使用查询参数", "Use V1 query parameters")}
               </label>
-              <small className="hanfu-hint">
+              <small className="connector-hint">
                 {authMode === "md5-query"
                   ? l(
                       "密钥将随 HTTPS 查询地址发送至汉付，可能被对方的访问日志记录。",
@@ -193,7 +193,7 @@ export function HanfuPaySettings({
             </div>
           </>
         )}
-        <label className="hanfu-auto">
+        <label className="connector-auto">
           <input
             name="syncEnabled"
             type="checkbox"
@@ -210,7 +210,7 @@ export function HanfuPaySettings({
             )}
           </p>
         )}
-        <div className="hanfu-hint">
+        <div className="connector-hint">
           <LockKeyhole />
           {l(
             "密钥由服务器加密保存，保存后不再显示。",
@@ -218,7 +218,7 @@ export function HanfuPaySettings({
           )}
         </div>
         {tested !== undefined && (
-          <div className="hanfu-hint success" role="status">
+          <div className="connector-hint success" role="status">
             <CheckCircle2 />
             {l(
               `已连接，首页读取到 ${tested} 笔订单。尚未保存。`,

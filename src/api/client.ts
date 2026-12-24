@@ -35,7 +35,33 @@ export type HanfuPayStatus = {
   netCny: number;
 };
 
-type HanfuPaySync = { ok: boolean; syncedOrders: number; moreHistory: boolean };
+export type MorlaneSettings = {
+  apiKey: string;
+  revision?: string;
+  syncEnabled: boolean;
+  onlyTopups: boolean;
+};
+export type MorlaneCheck = { merchantId: string; expiresAt: string | null; firstPageCount: number };
+export type MorlaneStatus = {
+  configured: boolean;
+  keyStorage?: HanfuPayStatus["keyStorage"];
+  revision?: string;
+  merchantId?: string;
+  expiresAt?: string | null;
+  scheduler: HanfuPayStatus["scheduler"];
+  onlyTopups: boolean;
+  historyPending: boolean;
+  lastSyncAt: string | null;
+  lastFullSyncAt: string | null;
+  paidOrders: number;
+  payments: number;
+  totalUsd: number;
+  feesUsd: number;
+  refundedUsd: number;
+  warnings: string[];
+};
+
+type PaymentSync = { ok: boolean; syncedOrders: number; moreHistory: boolean };
 let analyticsStatusRequest: Promise<AnalyticsStatusResponse> | undefined;
 
 export type AuthResponse = {
@@ -245,6 +271,30 @@ export const apiClient = {
     return request<{ ok: boolean; syncedOrders: number }>("/api/connectors/yizhifu/sync", { method: "POST" });
   },
 
+  getMorlaneStatus() {
+    return request<MorlaneStatus>("/api/connectors/morlane/status", { cache: "no-store" });
+  },
+
+  testMorlane(input: MorlaneSettings) {
+    return request<MorlaneCheck>("/api/connectors/morlane/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+      redirect: "error",
+    });
+  },
+
+  saveMorlane(input: MorlaneSettings & { merchantId: string }) {
+    return request<PaymentSync>("/api/connectors/morlane/settings", {
+      method: "PUT",
+      body: JSON.stringify(input),
+      redirect: "error",
+    });
+  },
+
+  syncMorlane() {
+    return request<PaymentSync>("/api/connectors/morlane/sync", { method: "POST" });
+  },
+
   getHanfuPayStatus() {
     return request<HanfuPayStatus>("/api/connectors/hanfupay/status", { cache: "no-store" });
   },
@@ -258,7 +308,7 @@ export const apiClient = {
   },
 
   saveHanfuPay(input: HanfuPaySettings) {
-    return request<HanfuPaySync>("/api/connectors/hanfupay/settings", {
+    return request<PaymentSync>("/api/connectors/hanfupay/settings", {
       method: "PUT",
       body: JSON.stringify(input),
       redirect: "error",
@@ -266,7 +316,7 @@ export const apiClient = {
   },
 
   syncHanfuPay() {
-    return request<HanfuPaySync>("/api/connectors/hanfupay/sync", { method: "POST" });
+    return request<PaymentSync>("/api/connectors/hanfupay/sync", { method: "POST" });
   },
 
   async getZhupayStatus() {

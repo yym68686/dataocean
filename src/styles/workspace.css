@@ -595,37 +595,38 @@
     padding-bottom: 6px;
   }
 }
-.hanfu-settings .switch button {
+.connector-settings .switch button {
   flex: 1;
 }
-.hanfu-settings .hanfu-auto,
-.hanfu-hint {
+.connector-settings .connector-auto,
+.connector-hint {
   display: flex;
   align-items: center;
   gap: 9px;
 }
-.hanfu-settings input[type="checkbox"] {
+.connector-settings input[type="checkbox"] {
   flex-shrink: 0;
 }
-.hanfu-settings textarea {
+.connector-settings textarea {
   resize: vertical;
   overflow-wrap: anywhere;
 }
-.hanfu-hint {
+.connector-hint {
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 13px;
 }
-.hanfu-hint.success {
+.connector-hint.success {
   color: var(--success);
 }
-.hanfu-settings .error-line {
+.connector-settings .error-line {
   margin-top: 0;
 }
-.hanfu-settings .actions {
+.connector-settings .actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
 }
-.hanfu-settings .btn {
+.connector-settings .btn {
   min-width: 0;
   padding-inline: 6px;
   white-space: normal;
