@@ -40,11 +40,11 @@ async function readBatch(config, historyOffset = 0) {
     for (const order of rows) {
       if (!orders.has(order.trade_no)) orders.set(order.trade_no, order);
     }
+    if (rows.length && orders.size === before) throw new HanfuPayError("HanfuPay pagination stalled");
     if (rows.length < PAGE_SIZE) {
       offset = 0;
       break;
     }
-    if (orders.size === before) throw new HanfuPayError("HanfuPay pagination stalled");
     offset = Math.max(offset + rows.length, historyOffset);
   }
   return { orders: [...orders.values()], offset };

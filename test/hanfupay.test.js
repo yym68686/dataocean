@@ -103,7 +103,7 @@ test("HanfuPay V1 reads orders only, keeps credentials out of URLs by default an
   assert.equal(row.channel, "wxpay");
   assert.equal(row.refunded_cents, 130);
   assert.ok(!Object.hasOwn(row, "buyer"));
-  assert.equal(calls[0].url, "https://hanfupay.com/api.php?act=orders&limit=50&page=1");
+  assert.equal(calls[0].url, "https://hanfupay.com/api.php?act=orders&limit=50&page=1&offset=0");
   assert.equal(calls[0].init.method, "POST");
   assert.equal(calls[0].init.redirect, "error");
   assert.equal(calls[0].init.cache, "no-store");
@@ -129,6 +129,7 @@ test("HanfuPay V1 reads orders only, keeps credentials out of URLs by default an
     act: "orders",
     limit: "50",
     page: "2",
+    offset: "50",
     pid: input.pid,
     key: merchantKey,
   });
@@ -137,6 +138,23 @@ test("HanfuPay V1 reads orders only, keeps credentials out of URLs by default an
   await assert.rejects(readHanfuPayPage(compat, 2), /offset/);
   assert.throws(() => parseHanfuPayKeys({ merchantKey: "bad" }, "md5"), /V1 merchant key/);
   assert.throws(() => parseHanfuPayKeys({ merchantKey }, "invalid"), /authorization/);
+});
+
+test("V1 offset-only order lists return the remaining 16 of 66 orders without gaps", async (t) => {
+  const config = { pid: input.pid, ...parseHanfuPayKeys({ merchantKey: "Q".repeat(32) }, "md5-query") };
+  const rows = Array.from({ length: 66 }, (_, i) => order(i + 1));
+  const positions = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const params = new URL(url).searchParams;
+    const offset = Number(params.get("offset"));
+    positions.push([params.get("page"), offset]);
+    return Response.json({ code: 1, data: rows.slice(offset, offset + Number(params.get("limit"))) });
+  });
+  const first = await readHanfuPayPage(config, 0);
+  const second = await readHanfuPayPage(config, 50);
+  assert.deepEqual(positions, [["1", 0], ["2", 50]]);
+  assert.deepEqual([first.length, second.length], [50, 16]);
+  assert.deepEqual([...first, ...second].map((r) => r.trade_no), rows.map((r) => r.trade_no));
 });
 
 test("HanfuPay validates cents and Shanghai dates, strips unrelated fields and handles refunds", () => {
@@ -261,6 +279,7 @@ test(
     let fail = false;
     const offsets = [];
     const pages = [];
+    let repeatPageSize = 0;
     const v1Key = "Z".repeat(32);
     t.mock.method(globalThis, "fetch", async (url, init) => {
       if (url.startsWith("https://hanfupay.com/api.php?")) {
@@ -270,7 +289,11 @@ test(
         pages.push([params.get("act"), page, init.method]);
         if (fail || fields.get("key") !== v1Key || fields.get("pid") !== input.pid)
           return Response.json({ code: -1, msg: v1Key });
-        return Response.json({ code: 1, data: rows.slice(50 * (page - 1), 50 * page) });
+        // The live compatibility endpoint ignores page. Also exercise
+        // page-only servers and the previous repeated-page failure.
+        const offset = init.body ? 50 * (page - 1) : Number(params.get("offset"));
+        if (repeatPageSize && page > 1) return Response.json({ code: 1, data: rows.slice(0, repeatPageSize) });
+        return Response.json({ code: 1, data: rows.slice(offset, offset + 50) });
       }
       const pid = init.body.get("pid");
       if (url.endsWith("/info"))
@@ -417,7 +440,15 @@ test(
     assert.ok(!JSON.stringify(await next.status(true)).includes(v1Key));
     assert.equal(await value("aggregate_total_revenue"), 44);
     fail = false;
-    await next.save({ ...v1, revision: v1Info.revision, authMode: "md5-query" }, null);
+    const query = { ...v1, revision: v1Info.revision, authMode: "md5-query" };
+    for (const size of [50, 16]) {
+      repeatPageSize = size;
+      await assert.rejects(next.save(query, null), /pagination stalled/);
+      assert.equal((await next.status(true)).revision, v1Info.revision);
+      assert.equal(await value("aggregate_total_revenue"), 44);
+    }
+    repeatPageSize = 0;
+    await next.save(query, null);
     await next.sync(true);
     assert.equal((await next.status(true)).authMode, "md5-query");
     assert.equal(await value("aggregate_total_revenue"), 44);

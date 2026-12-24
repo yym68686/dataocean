@@ -311,7 +311,9 @@ For V2, DataOcean signs [merchant information](https://hanfupay.com/doc/merchant
 and [order list](https://hanfupay.com/doc/merchant_orders.html) queries on the server
 and verifies the responses. For [V1](https://hanfupay.com/doc/v1_legacy_api.html),
 the connector only calls `act=orders` over HTTPS on the HanfuPay origin. V1
-uses one-based pages and has no V2 response signature. Keep the key private.
+uses one-based pages and has no V2 response signature. The connector supplies
+the matching row offset for V1 servers that ignore the page number and rejects
+repeated pages before committing the batch. Keep the key private.
 The merchant key may authorize other operations outside DataOcean.
 The default sends credentials in a form body. If the provider rejects it,
 **Use V1 query parameters** explicitly selects the documented GET request.

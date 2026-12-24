@@ -123,7 +123,10 @@ async function legacyOrders({ pid, merchantKey, authMode }, offset) {
   const params = new URLSearchParams({
     act: "orders",
     limit: String(PAGE_SIZE),
+    // Some V1 deployments ignore the documented page and use a row
+    // offset. Keep both positions in sync, including on history resumes.
     page: String(offset / PAGE_SIZE + 1),
+    offset: String(offset),
   });
   const credentials = { pid, key: merchantKey };
   const query = authMode === "md5-query";
