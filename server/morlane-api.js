@@ -65,7 +65,15 @@ export function normalizeMorlanePayment(p, config) {
     .toUpperCase();
   const network = String(p.receivedNetwork || p.network || "").trim();
   if (!identifier(asset) || !network || network.length > 100) throw invalid();
-  const unsupported = !SUPPORTED.has(asset) && units(amount) > 0n;
+  // Preserve the received token in transaction details. Only Morlane's explicit
+  // Polygon USDC settlement qualifies a bridged payment for the same USD rate.
+  const equivalent =
+    asset === "USDC.E" &&
+    network === "Polygon" &&
+    p.acceptedEquivalent === true &&
+    p.settlementAsset === "USDC" &&
+    p.settlementNetwork === "Polygon";
+  const unsupported = !SUPPORTED.has(asset) && !equivalent && units(amount) > 0n;
   const credited = !unsupported && units(amount) > 0n;
   const refunded = p.status === "refunded";
   const events = credited ? receiptEvents(p, amount) : [];

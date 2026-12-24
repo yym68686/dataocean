@@ -725,6 +725,18 @@ function mergeDefaultStateResources(state) {
     defaultAppState.dataSources,
   );
   const metrics = mergeDefaultsById(Array.isArray(state.metrics) ? state.metrics : defaultAppState.metrics, defaultAppState.metrics);
+  for (const [items, defaults, id, oldDescription] of [
+    [dataSources.items, defaultAppState.dataSources, "morlane-payments",
+      "Live USDC and USDT payments, excluding confirmed refunds and internal funding."],
+    [metrics.items, defaultAppState.metrics, "metric-morlane-total-revenue",
+      "Credited USDC and USDT less confirmed refunds, before fees."],
+  ]) {
+    const existing = items.find((item) => item?.id === id);
+    if (existing?.description === oldDescription) {
+      existing.description = defaults.find((item) => item.id === id).description;
+      changed = true;
+    }
+  }
   // Replace only the old built-in channel lists. Custom explanations and
   // the layout of an existing workspace belong to its owner.
   const entries = metrics.items.find((item) => item?.id === "metric-aggregate-revenue-entries");

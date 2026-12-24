@@ -346,8 +346,8 @@ const entityZh: Record<string, string> = {
   Zhupay: "Zhupay",
   Yizhifu: "易支付",
   "Morlane Revenue": "Morlane 收入",
-  "Live USDC and USDT payments, excluding confirmed refunds and internal funding.":
-    "直连 Morlane，汇总 USDC 和 USDT 实收，扣除已确认退款，不含内部补款。",
+  "Live USDC and USDT payments, including Polygon USDC.e settled as USDC. Excludes refunds and internal funding.":
+    "汇总 USDC、USDT 及按 USDC 结算的 Polygon USDC.e，扣除已确认退款，不含内部补款。",
   "Stablecoin receipts, fees and payment details.": "稳定币实收、手续费和支付明细。",
   "Morlane payments": "Morlane 支付记录",
   "Payment Time": "支付时间",
@@ -358,7 +358,7 @@ const entityZh: Record<string, string> = {
   "Credited Amount": "原币实收",
   "Processing Fees": "手续费",
   "Revenue after refunds": "扣退款后收入",
-  "Credited USDC and USDT less confirmed refunds, before fees.": "USDC 和 USDT 实收扣除已确认退款，手续费单列。",
+  "USDC, accepted Polygon USDC.e and USDT receipts after refunds, before fees.": "USDC、等值结算的 Polygon USDC.e 和 USDT 实收扣除已确认退款，手续费单列。",
   "Payments credited today in Shanghai time.": "按北京时间统计今日实收。",
   "Distinct Morlane payments with a positive credit after refunds.": "扣除已退款金额后仍有收入的支付笔数，多次到账只计一笔。",
   "Morlane fees on credited payments, shown separately from revenue.": "已入账支付的手续费，单独展示，不从总收入扣除。",

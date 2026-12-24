@@ -125,10 +125,42 @@ test("Morlane uses cumulative credits, not intent or pending amounts, and strips
   assert.throws(() => normalize({ receivedAmount: "1e9" }), /Invalid/);
   assert.throws(() => normalize({ merchantId: "other" }), /mismatch/);
   assert.throws(() => normalize({ environment: "test" }), /mismatch/);
+  assert.throws(() => normalize({ environment: "" }), /mismatch/);
   assert.throws(
     () => normalizeMorlanePayment(payment("p", { metadata: {} }), { ...config, onlyTopups: true }),
     /Invalid/,
   );
+});
+
+test("Polygon USDC.e requires explicit equivalent settlement and keeps its token identity", () => {
+  const bridged = payment("bridged", {
+    status: "partially_paid",
+    network: "Polygon",
+    amountPolicy: "actual_received",
+    creditedAmount: "5.000000",
+    receivedAsset: "USDC.e",
+    receivedNetwork: "Polygon",
+    acceptedEquivalent: true,
+    settlementAsset: "USDC",
+    settlementNetwork: "Polygon",
+  });
+  const row = normalizeMorlanePayment(bridged, config);
+  assert.equal(row.amount, "5.000000");
+  assert.equal(row.asset, "USDC.E");
+  assert.equal(row.unsupported, false);
+  for (const change of [
+    { acceptedEquivalent: false },
+    { acceptedEquivalent: "true" },
+    { settlementAsset: "USDT" },
+    { settlementNetwork: undefined },
+    { receivedNetwork: "Base" },
+    { receivedAsset: "OTHER" },
+  ]) {
+    const unsupported = normalizeMorlanePayment({ ...bridged, ...change }, config);
+    assert.equal(unsupported.amount, "0");
+    assert.equal(unsupported.fee, "0");
+    assert.equal(unsupported.unsupported, true);
+  }
 });
 
 test("cursor traversal detects inconsistent pages and resumes the exact window", async () => {
@@ -193,8 +225,15 @@ test(
     old.dashboards = old.dashboards.filter((x) => x.id !== "dashboard-morlane-revenue");
     await pool.query("update app_state set value=$1 where key='main'", [old]);
     await migrateDatabase();
+    const previous = await state();
+    previous.dataSources.find((x) => x.kind === "morlane").description =
+      "Live USDC and USDT payments, excluding confirmed refunds and internal funding.";
+    previous.metrics.find((x) => x.key === "morlane_total_revenue").description = "Custom formula label";
+    await pool.query("update app_state set value=$1 where key='main'", [previous]);
     await migrateDatabase();
     const app = await state();
+    assert.match(app.dataSources.find((x) => x.kind === "morlane").description, /USDC\.e/);
+    assert.equal(app.metrics.find((x) => x.key === "morlane_total_revenue").description, "Custom formula label");
     assert.equal(app.dataSources.filter((x) => x.kind === "morlane").length, 1);
     assert.equal(app.metrics.filter((x) => x.key.startsWith("morlane_")).length, 7);
     assert.equal(app.dashboards.filter((x) => x.id === "dashboard-morlane-revenue").length, 1);
@@ -226,7 +265,16 @@ test(
         feeAmount: "0.02",
         receipts: [receipt("a", "0.100001", early), receipt("b", "1.000002", now)],
       }),
-      payment("other", { receivedAmount: "2", metadata: { source: "web" } }),
+      payment("other", {
+        receivedAmount: "2",
+        metadata: { source: "web" },
+        network: "Polygon",
+        receivedAsset: "USDC.E",
+        receivedNetwork: "Polygon",
+        acceptedEquivalent: true,
+        settlementAsset: "USDC",
+        settlementNetwork: "Polygon",
+      }),
       payment("wallet", { metadata: { purpose: "merchant_funding" } }),
       payment("unpaid", { status: "waiting_payment" }),
     ];
@@ -267,6 +315,7 @@ test(
     const entries = (await ask("aggregate_revenue_entries")).rows;
     assert.equal(entries.length, 3);
     assert.equal(entries.find((x) => x.currency === "USDT").amount, 1.100003);
+    assert.equal(entries.find((x) => x.currency === "USDC.E").normalized_value, 2);
     assert.deepEqual(
       (await ask("aggregate_revenue_trend")).rows.filter((r) => r.series === "Morlane").map((r) => r.value),
       [0.100001, 8.010003],

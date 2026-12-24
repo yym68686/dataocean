@@ -3,7 +3,7 @@ const morlaneSource = {
   name: "Morlane",
   kind: "morlane",
   status: "waiting",
-  description: "Live USDC and USDT payments, excluding confirmed refunds and internal funding.",
+  description: "Live USDC and USDT payments, including Polygon USDC.e settled as USDC. Excludes refunds and internal funding.",
   endpoint: "https://morlane.fugue.pro/api/v1/payments",
   auth: "api-key",
   refreshIntervalMs: 60000,
@@ -24,7 +24,7 @@ const morlaneSource = {
 };
 
 const morlaneMetrics = [
-  ["total_revenue", "Revenue after refunds", "Credited USDC and USDT less confirmed refunds, before fees."],
+  ["total_revenue", "Revenue after refunds", "USDC, accepted Polygon USDC.e and USDT receipts after refunds, before fees."],
   ["today_revenue", "Today Revenue", "Payments credited today in Shanghai time."],
   ["total_orders", "Paid Orders", "Distinct Morlane payments with a positive credit after refunds."],
   ["fees", "Processing Fees", "Morlane fees on credited payments, shown separately from revenue."],

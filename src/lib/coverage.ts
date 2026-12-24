@@ -17,7 +17,7 @@ const connectorMessages: Record<string, string> = {
   "Morlane synchronization failed": "Morlane 同步失败，请稍后重试。",
   "Morlane history is still loading": "正在同步 Morlane 历史支付，目前仅包含已读取的记录。",
   "Morlane automatic sync is off": "已关闭 Morlane 自动同步，当前数据截至上次同步。",
-  "Morlane excludes unsupported assets": "Morlane 有暂不支持的币种，目前只统计 USDC 和 USDT。",
+  "Morlane excludes unsupported assets": "部分币种未计入，仅统计 USDC、USDT 和经 Morlane 确认按 USDC 结算的 Polygon USDC.e。",
   "Renew the Morlane key": "Morlane 密钥将在 7 天内到期或已到期，请及时更新。",
   "HanfuPay history is still loading":
     "历史订单尚未同步完，当前收入仅包含已同步的部分。可继续手动同步或等待定时同步。",
